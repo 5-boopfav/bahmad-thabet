@@ -1,18 +1,115 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
 
 void main() {
   runApp(const ThabetApp());
 }
 
 enum AiSpeed { slow, normal, fast }
+
+class BtDeviceInfo {
+  final String name;
+  final String address;
+
+  const BtDeviceInfo({required this.name, required this.address});
+}
+
+class BtBridge {
+  static const MethodChannel _channel =
+      MethodChannel('com.bahmad.thabet/bluetooth');
+  static const EventChannel _events =
+      EventChannel('com.bahmad.thabet/bluetooth_events');
+
+  static Stream<String>? _lineStream;
+
+  static Stream<String> get lineStream {
+    _lineStream ??= _events
+        .receiveBroadcastStream()
+        .map((event) => event?.toString() ?? '')
+        .where((line) => line.isNotEmpty);
+    return _lineStream!;
+  }
+
+  static Future<bool> requestPermissions() async {
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('requestPermissions')
+          .timeout(const Duration(seconds: 8));
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> isEnabled() async {
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('isEnabled')
+          .timeout(const Duration(seconds: 4));
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> openSettings() async {
+    try {
+      await _channel
+          .invokeMethod('openSettings')
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {}
+  }
+
+  static Future<List<BtDeviceInfo>> getBondedDevices() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<List<dynamic>>('getBondedDevices')
+          .timeout(const Duration(seconds: 5));
+      if (raw == null) return [];
+      return raw.map((item) {
+        final map = Map<String, dynamic>.from(item as Map);
+        return BtDeviceInfo(
+          name: (map['name'] ?? 'جهاز مقترن').toString(),
+          address: (map['address'] ?? '').toString(),
+        );
+      }).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<bool> connect(String address) async {
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('connect', {'address': address})
+          .timeout(const Duration(seconds: 12));
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> sendLine(String line) async {
+    try {
+      await _channel
+          .invokeMethod('send', {'line': line})
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {}
+  }
+
+  static Future<void> disconnect() async {
+    try {
+      await _channel
+          .invokeMethod('disconnect')
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+}
 
 class SoundFX {
   static final AudioPlayer _player = AudioPlayer();
@@ -438,7 +535,7 @@ class HomePage extends StatelessWidget {
     BuildContext context,
     bool computer,
     int difficulty, {
-    BluetoothConnection? btConnection,
+    bool btActive = false,
     int? btLocalPlayer,
     String? btPeerName,
   }) {
@@ -459,7 +556,7 @@ class HomePage extends StatelessWidget {
           playMillSound: playMillSound,
           playRemoveSound: playRemoveSound,
           vibrate: vibrate,
-          btConnection: btConnection,
+          btActive: btActive,
           btLocalPlayer: btLocalPlayer,
           btPeerName: btPeerName,
         ),
@@ -476,7 +573,7 @@ class HomePage extends StatelessWidget {
       backgroundColor: const Color(0xff2b2c2e),
       builder: (ctx) => BluetoothLobbySheet(
         theme: theme,
-        onConnected: (connection, localPlayer, peerName) {
+        onConnected: (localPlayer, peerName) {
           if (!ctx.mounted) return;
           Navigator.pop(ctx);
           if (!context.mounted) return;
@@ -484,7 +581,7 @@ class HomePage extends StatelessWidget {
             context,
             false,
             1,
-            btConnection: connection,
+            btActive: true,
             btLocalPlayer: localPlayer,
             btPeerName: peerName,
           );
@@ -846,11 +943,7 @@ class HomePage extends StatelessWidget {
 
 class BluetoothLobbySheet extends StatefulWidget {
   final BoardTheme theme;
-  final void Function(
-    BluetoothConnection connection,
-    int localPlayer,
-    String peerName,
-  ) onConnected;
+  final void Function(int localPlayer, String peerName) onConnected;
 
   const BluetoothLobbySheet({
     super.key,
@@ -863,7 +956,7 @@ class BluetoothLobbySheet extends StatefulWidget {
 }
 
 class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
-  List<BluetoothDevice> _bondedDevices = [];
+  List<BtDeviceInfo> _bondedDevices = [];
   bool _loading = true;
   bool _connecting = false;
   String _infoText =
@@ -879,14 +972,6 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
     });
   }
 
-  Future<void> _openBtSettingsSafe() async {
-    try {
-      await FlutterBluetoothSerial.instance
-          .openSettings()
-          .timeout(const Duration(seconds: 4));
-    } catch (_) {}
-  }
-
   Future<void> _initBluetooth() async {
     if (!mounted) return;
     setState(() {
@@ -894,103 +979,54 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
       _infoText = 'جارٍ التحقق من حالة البلوتوث...';
     });
 
-    try {
-      final serial = FlutterBluetoothSerial.instance;
-      bool isEnabled = false;
-      try {
-        isEnabled = await serial.isEnabled
-                .timeout(const Duration(seconds: 4)) ??
-            false;
-      } catch (_) {
-        isEnabled = false;
-      }
+    await BtBridge.requestPermissions();
+    if (!mounted) return;
 
-      if (!mounted) return;
-      if (!isEnabled) {
-        try {
-          await serial.requestEnable().timeout(const Duration(seconds: 5));
-        } catch (_) {}
-      }
+    final enabled = await BtBridge.isEnabled();
+    if (!mounted) return;
 
-      if (!mounted) return;
-      bool enabledNow = false;
-      try {
-        enabledNow = await serial.isEnabled
-                .timeout(const Duration(seconds: 4)) ??
-            false;
-      } catch (_) {
-        enabledNow = false;
-      }
-
-      if (!mounted) return;
-      if (!enabledNow) {
-        setState(() {
-          _bondedDevices = [];
-          _loading = false;
-          _infoText =
-              'البلوتوث غير مفعّل أو يحتاج صلاحية الأجهزة القريبة. فعّل البلوتوث من إعدادات الهاتف ثم اضغط تحديث.';
-        });
-        return;
-      }
-
-      List<BluetoothDevice> devices = [];
-      try {
-        devices = await serial
-            .getBondedDevices()
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {
-        devices = [];
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _bondedDevices = devices;
-        _loading = false;
-        _infoText = devices.isEmpty
-            ? 'لا توجد أجهزة مقترنة. اقترن بهاتف صديقك من إعدادات البلوتوث ثم حدّث القائمة.'
-            : 'اختر جهاز صديقك وحدد لونك (أبيض أو أسود):';
-      });
-    } catch (_) {
-      if (!mounted) return;
+    if (!enabled) {
       setState(() {
         _bondedDevices = [];
         _loading = false;
         _infoText =
-            'تعذر الوصول للبلوتوث بأمان على هذا الجهاز. فعّل البلوتوث وصلاحيات الأجهزة القريبة من الإعدادات.';
+            'البلوتوث متوقف حالياً. فعّل البلوتوث من إعدادات الهاتف ثم اضغط على زر التحديث.';
       });
+      return;
     }
+
+    final devices = await BtBridge.getBondedDevices();
+    if (!mounted) return;
+
+    setState(() {
+      _bondedDevices = devices;
+      _loading = false;
+      _infoText = devices.isEmpty
+          ? 'لا توجد أجهزة مقترنة. اقترن بهاتف صديقك من إعدادات البلوتوث ثم حدّث القائمة.'
+          : 'اختر جهاز صديقك وحدد لونك (أبيض أو أسود):';
+    });
   }
 
   Future<void> _connectToDevice(
-    BluetoothDevice device, {
+    BtDeviceInfo device, {
     required int localPlayer,
   }) async {
     if (_connecting || !mounted) return;
     setState(() {
       _connecting = true;
-      _infoText = 'جارٍ الاتصال بـ ${device.name ?? device.address}...';
+      _infoText = 'جارٍ الاتصال بـ ${device.name}...';
     });
 
-    try {
-      final connection = await BluetoothConnection.toAddress(device.address)
-          .timeout(const Duration(seconds: 12));
-      if (!mounted) {
-        try {
-          connection.dispose();
-        } catch (_) {}
-        return;
-      }
-      widget.onConnected(
-        connection,
-        localPlayer,
-        device.name ?? 'صديقك',
-      );
-    } catch (_) {
-      if (!mounted) return;
+    final ok = await BtBridge.connect(device.address);
+    if (!mounted) return;
+
+    if (ok) {
+      widget.onConnected(localPlayer, device.name);
+    } else {
       setState(() {
         _connecting = false;
         _infoText =
-            'فشل الاتصال. تأكد أن البلوتوث مفعّل في الجهازين وأن الصديق قريب.';
+            'تعذر الاتصال بالجهاز. تأكد أن الصديق قريب وأن البلوتوث مفعّل في كلا الهاتفين.';
       });
     }
   }
@@ -1020,7 +1056,7 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
                   ),
                 ),
                 IconButton(
-                  onPressed: _connecting ? null : _openBtSettingsSafe,
+                  onPressed: _connecting ? null : BtBridge.openSettings,
                   icon: const Icon(
                     Icons.settings_bluetooth,
                     color: Colors.white70,
@@ -1045,7 +1081,7 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: OutlinedButton.icon(
-                  onPressed: _openBtSettingsSafe,
+                  onPressed: BtBridge.openSettings,
                   icon: Icon(Icons.bluetooth, color: widget.theme.accent),
                   label: const Text(
                     'فتح إعدادات البلوتوث للاقتران',
@@ -1069,7 +1105,7 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
                         color: widget.theme.accent,
                       ),
                       title: Text(
-                        d.name ?? 'جهاز غير مسمى',
+                        d.name,
                         style: const TextStyle(color: Colors.white),
                       ),
                       subtitle: Text(
@@ -1141,7 +1177,7 @@ class GamePage extends StatefulWidget {
   final VoidCallback playMillSound;
   final VoidCallback playRemoveSound;
   final VoidCallback vibrate;
-  final BluetoothConnection? btConnection;
+  final bool btActive;
   final int? btLocalPlayer;
   final String? btPeerName;
 
@@ -1158,7 +1194,7 @@ class GamePage extends StatefulWidget {
     required this.playMillSound,
     required this.playRemoveSound,
     required this.vibrate,
-    this.btConnection,
+    this.btActive = false,
     this.btLocalPlayer,
     this.btPeerName,
   });
@@ -1240,14 +1276,13 @@ class _GamePageState extends State<GamePage>
   Timer? clock;
   Timer? aiTimer;
 
-  StreamSubscription<Uint8List>? _btSub;
-  String _btBuffer = '';
+  StreamSubscription<String>? _btSub;
   bool _btConnected = false;
 
   String status = '';
   String winReason = '';
 
-  bool get isBluetoothMode => widget.btConnection != null;
+  bool get isBluetoothMode => widget.btActive;
   int get localBtPlayer => widget.btLocalPlayer ?? 1;
 
   bool get isMyTurnInBluetooth {
@@ -1329,49 +1364,23 @@ class _GamePageState extends State<GamePage>
   }
 
   void _setupBluetoothListener() {
-    final conn = widget.btConnection;
-    if (conn == null) return;
     _btConnected = true;
-
-    try {
-      _btSub = conn.input?.listen(
-        (Uint8List data) {
-          _btBuffer += utf8.decode(data, allowMalformed: true);
-          while (_btBuffer.contains('\n')) {
-            final newlineIdx = _btBuffer.indexOf('\n');
-            final rawLine = _btBuffer.substring(0, newlineIdx).trim();
-            _btBuffer = _btBuffer.substring(newlineIdx + 1);
-            if (rawLine.isNotEmpty) {
-              _handleBluetoothMessage(rawLine);
-            }
-          }
-        },
-        onDone: () {
-          if (!mounted) return;
-          setState(() {
-            _btConnected = false;
-            status = 'انقطع اتصال البلوتوث مع الصديق';
-          });
-        },
-        onError: (_) {
-          if (!mounted) return;
-          setState(() {
-            _btConnected = false;
-            status = 'حدث خطأ في اتصال البلوتوث';
-          });
-        },
-      );
-    } catch (_) {
-      _btConnected = false;
-    }
+    _btSub = BtBridge.lineStream.listen((rawLine) {
+      if (!mounted) return;
+      if (rawLine == '__BT_DISCONNECTED__') {
+        setState(() {
+          _btConnected = false;
+          status = 'انقطع اتصال البلوتوث مع الصديق';
+        });
+        return;
+      }
+      _handleBluetoothMessage(rawLine);
+    });
   }
 
   void _sendBluetoothAction(Map<String, dynamic> payload) {
     if (!isBluetoothMode || !_btConnected) return;
-    try {
-      final line = '${jsonEncode(payload)}\n';
-      widget.btConnection?.output.add(Uint8List.fromList(utf8.encode(line)));
-    } catch (_) {}
+    unawaited(BtBridge.sendLine(jsonEncode(payload)));
   }
 
   void _handleBluetoothMessage(String raw) {
@@ -2525,9 +2534,9 @@ class _GamePageState extends State<GamePage>
     aiTimer?.cancel();
     millTimer?.cancel();
     _btSub?.cancel();
-    try {
-      widget.btConnection?.dispose();
-    } catch (_) {}
+    if (isBluetoothMode) {
+      unawaited(BtBridge.disconnect());
+    }
     _flyController.dispose();
     super.dispose();
   }

@@ -83,104 +83,469 @@ jobs:
               main_activity_kt = os.path.join(kotlin_root, "com/example/bahmad_thabet/MainActivity.kt")
               os.makedirs(os.path.dirname(main_activity_kt), exist_ok=True)
 
-          bridge_code = f"""package {pkg_name}
+          bridge_lines = [
+              f"package {pkg_name}",
+              "",
+              "import android.Manifest",
+              "import android.bluetooth.BluetoothAdapter",
+              "import android.bluetooth.BluetoothManager",
+              "import android.bluetooth.BluetoothSocket",
+              "import android.content.Intent",
+              "import android.content.pm.PackageManager",
+              "import android.os.Build",
+              "import android.os.Handler",
+              "import android.os.Looper",
+              "import android.provider.Settings",
+              "import androidx.core.app.ActivityCompat",
+              "import androidx.core.content.ContextCompat",
+              "import io.flutter.embedding.android.FlutterActivity",
+              "import io.flutter.embedding.engine.FlutterEngine",
+              "import io.flutter.plugin.common.EventChannel",
+              "import io.flutter.plugin.common.MethodChannel",
+              "import java.io.BufferedReader",
+              "import java.io.InputStreamReader",
+              "import java.io.OutputStreamWriter",
+              "import java.util.UUID",
+              "import java.util.concurrent.Executors",
+              "",
+              "class MainActivity : FlutterActivity() {",
+              '    private val channelName = "com.bahmad.thabet/bluetooth"',
+              '    private val eventChannelName = "com.bahmad.thabet/bluetooth_events"',
+              '    private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")',
+              "    private val reqPermCode = 9042",
+              "",
+              "    private val ioExecutor = Executors.newCachedThreadPool()",
+              "    private val mainHandler = Handler(Looper.getMainLooper())",
+              "",
+              "    @Volatile",
+              "    private var activeSocket: BluetoothSocket? = null",
+              "",
+              "    @Volatile",
+              "    private var eventSink: EventChannel.EventSink? = null",
+              "",
+              "    private var pendingPermResult: MethodChannel.Result? = null",
+              "",
+              "    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {",
+              "        super.configureFlutterEngine(flutterEngine)",
+              "",
+              "        EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName).setStreamHandler(",
+              "            object : EventChannel.StreamHandler {",
+              "                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {",
+              "                    eventSink = events",
+              "                }",
+              "                override fun onCancel(arguments: Any?) {",
+              "                    eventSink = null",
+              "                }",
+              "            }",
+              "        )",
+              "",
+              "        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->",
+              "            try {",
+              "                when (call.method) {",
+              '                    "requestPermissions" -> {',
+              "                        requestBtPermissions(result)",
+              "                    }",
+              '                    "isEnabled" -> {',
+              "                        result.success(getBtAdapter()?.isEnabled == true)",
+              "                    }",
+              '                    "openSettings" -> {',
+              "                        try {",
+              "                            val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {",
+              "                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)",
+              "                            }",
+              "                            startActivity(intent)",
+              "                            result.success(true)",
+              "                        } catch (_: Exception) {",
+              "                            result.success(false)",
+              "                        }",
+              "                    }",
+              '                    "getBondedDevices" -> {',
+              "                        val adapter = getBtAdapter()",
+              "                        if (adapter == null || !adapter.isEnabled) {",
+              "                            result.success(emptyList())",
+              "                            return@setMethodCallHandler",
+              "                        }",
+              "                        if (!hasConnectPermission()) {",
+              "                            result.success(emptyList())",
+              "                            return@setMethodCallHandler",
+              "                        }",
+              "                        val list = ArrayList()",
+              "                        try {",
+              "                            adapter.bondedDevices?.forEach { dev ->",
+              "                                list.add(",
+              "                                    mapOf(",
+              '                                        "name" to (dev.name ?: "جهاز مقترن"),',
+              '                                        "address" to (dev.address ?: "")',
+              "                                    )",
+              "                                )",
+              "                            }",
+              "                        } catch (_: SecurityException) {",
+              "                        }",
+              "                        result.success(list)",
+              "                    }",
+              '                    "connect" -> {',
+              '                        val address = call.argument<String>("address") ?: ""',
+              "                        connectToAddress(address, result)",
+              "                    }",
+              '                    "send" -> {',
+              '                        val line = call.argument<String>("line") ?: ""',
+              "                        sendLine(line, result)",
+              "                    }",
+              '                    "disconnect" -> {',
+              "                        closeSocket()",
+              "                        result.success(true)",
+              "                    }",
+              "                    else -> result.notImplemented()",
+              "                }",
+              "            } catch (e: Exception) {",
+              '                result.error("BT_ERR", e.message, null)',
+              "            }",
+              "        }",
+              "    }",
+              "",
+              "    private fun getBtAdapter(): BluetoothAdapter? {",
+              "        return try {",
+              "            val manager = getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager",
+              "            manager?.adapter ?: BluetoothAdapter.getDefaultAdapter()",
+              "        } catch (_: Exception) {",
+              "            null",
+              "        }",
+              "    }",
+              "",
+              "    private fun hasConnectPermission(): Boolean {",
+              "        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {",
+              "            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED",
+              "        } else {",
+              "            true",
+              "        }",
+              "    }",
+              "",
+              "    private fun requestBtPermissions(result: MethodChannel.Result) {",
+              "        val needed = ArrayList()",
+              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {",
+              "            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {",
+              "                needed.add(Manifest.permission.BLUETOOTH_CONNECT)",
+              "            }",
+              "            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {",
+              "                needed.add(Manifest.permission.BLUETOOTH_SCAN)",
+              "            }",
+              "        } else {",
+              "            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {",
+              "                needed.add(Manifest.permission.ACCESS_FINE_LOCATION)",
+              "            }",
+              "        }",
+              "",
+              "        if (needed.isEmpty()) {",
+              "            result.success(true)",
+              "            return",
+              "        }",
+              "",
+              "        pendingPermResult = result",
+              "        try {",
+              "            ActivityCompat.requestPermissions(this, needed.toTypedArray(), reqPermCode)",
+              "        } catch (_: Exception) {",
+              "            pendingPermResult = null",
+              "            result.success(false)",
+              "        }",
+              "    }",
+              "",
+              "    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {",
+              "        super.onRequestPermissionsResult(requestCode, permissions, grantResults)",
+              "        if (requestCode == reqPermCode) {",
+              "            val granted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }",
+              "            pendingPermResult?.success(granted)",
+              "            pendingPermResult = null",
+              "        }",
+              "    }",
+              "",
+              "    private fun connectToAddress(address: String, result: MethodChannel.Result) {",
+              "        ioExecutor.execute {",
+              "            try {",
+              "                closeSocket()",
+              "                val adapter = getBtAdapter()",
+              "                if (adapter == null || !adapter.isEnabled || address.isEmpty()) {",
+              "                    mainHandler.post { result.success(false) }",
+              "                    return@execute",
+              "                }",
+              "                val device = adapter.getRemoteDevice(address)",
+              "                val socket = device.createRfcommSocketToServiceRecord(sppUuid)",
+              "                try {",
+              "                    adapter.cancelDiscovery()",
+              "                } catch (_: Exception) {",
+              "                }",
+              "                socket.connect()",
+              "                activeSocket = socket",
+              "                startReaderLoop(socket)",
+              "                mainHandler.post { result.success(true) }",
+              "            } catch (_: Exception) {",
+              "                closeSocket()",
+              "                mainHandler.post { result.success(false) }",
+              "            }",
+              "        }",
+              "    }",
+              "",
+              "    private fun startReaderLoop(socket: BluetoothSocket) {",
+              "        ioExecutor.execute {",
+              "            try {",
+              '                val reader = BufferedReader(InputStreamReader(socket.inputStream, "UTF-8"))',
+              "                while (true) {",
+              "                    val line = reader.readLine() ?: break",
+              "                    mainHandler.post {",
+              "                        eventSink?.success(line)",
+              "                    }",
+              "                }",
+              "            } catch (_: Exception) {",
+              "            } finally {",
+              "                mainHandler.post {",
+              '                    eventSink?.success("__BT_DISCONNECTED__")',
+              "                }",
+              "            }",
+              "        }",
+              "    }",
+              "",
+              "    private fun sendLine(line: String, result: MethodChannel.Result) {",
+              "        val sock = activeSocket",
+              "        if (sock == null || !sock.isConnected) {",
+              "            result.success(false)",
+              "            return",
+              "        }",
+              "        ioExecutor.execute {",
+              "            try {",
+              '                val writer = OutputStreamWriter(sock.outputStream, "UTF-8")',
+              '                writer.write(line + "\\n")',
+              "                writer.flush()",
+              "                mainHandler.post { result.success(true) }",
+              "            } catch (_: Exception) {",
+              "                mainHandler.post { result.success(false) }",
+              "            }",
+              "        }",
+              "    }",
+              "",
+              "    private fun closeSocket() {",
+              "        try {",
+              "            activeSocket?.close()",
+              "        } catch (_: Exception) {",
+              "        }",
+              "        activeSocket = null",
+              "    }",
+              "",
+              "    override fun onDestroy() {",
+              "        closeSocket()",
+              "        ioExecutor.shutdownNow()",
+              "        super.onDestroy()",
+              "    }",
+              "}",
+          ]
 
-import android.Manifest
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothSocket
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.provider.Settings
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-import io.flutter.embedding.android.FlutterActivity
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.EventChannel
-import io.flutter.plugin.common.MethodChannel
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.util.UUID
-import java.util.concurrent.Executors
+          with open(main_activity_kt, "w", encoding="utf-8") as f:
+              f.write("\n".join(bridge_lines) + "\n")
+          EOF
 
-class MainActivity : FlutterActivity() {{
-    private val channelName = "com.bahmad.thabet/bluetooth"
-    private val eventChannelName = "com.bahmad.thabet/bluetooth_events"
-    private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-    private val reqPermCode = 9042
+      - name: Generate Sound WAV Files
+        run: |
+          mkdir -p assets/sounds
+          python3 - << 'EOF'
+          import math, struct, wave
 
-    private val ioExecutor = Executors.newCachedThreadPool()
-    private val mainHandler = Handler(Looper.getMainLooper())
+          def make_tone(path, freqs, duration_s, volume=0.4, decay=True):
+              sample_rate = 44100
+              n_samples = int(sample_rate * duration_s)
+              with wave.open(path, "w") as wav:
+                  wav.setnchannels(1)
+                  wav.setsampwidth(2)
+                  wav.setframerate(sample_rate)
+                  for i in range(n_samples):
+                      t = i / sample_rate
+                      env = (1.0 - (i / n_samples)) ** 1.8 if decay else 1.0
+                      val = 0.0
+                      for f in freqs:
+                          val += math.sin(2.0 * math.pi * f * t)
+                      val = (val / max(1, len(freqs))) * volume * env
+                      sample = int(max(-1.0, min(1.0, val)) * 32767)
+                      wav.writeframes(struct.pack("<h", sample))
 
-    @Volatile
-    private var activeSocket: BluetoothSocket? = null
+          make_tone("assets/sounds/place.wav", [220, 440], 0.09, volume=0.45)
+          make_tone("assets/sounds/mill.wav", [523.25, 659.25, 783.99], 0.24, volume=0.42)
+          make_tone("assets/sounds/remove.wav", [330, 196], 0.12, volume=0.4)
+          EOF
 
-    @Volatile
-    private var eventSink: EventChannel.EventSink? = null
+      - name: Set App Display Name & Custom Icon
+        run: |
+          python3 - << 'EOF'
+          import os, re, shutil, subprocess, sys
 
-    private var pendingPermResult: MethodChannel.Result? = null
+          candidates = [
+              "image_57d593b5.jpg",
+              "Image_57d593b5.jpg",
+              "assets/icon/image_57d593b5.jpg",
+              "assets/icon/Image_57d593b5.jpg",
+          ]
+          src_icon = next((p for p in candidates if os.path.isfile(p)), None)
 
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
-        super.configureFlutterEngine(flutterEngine)
+          if src_icon is None:
+              for root, dirs, files in os.walk("."):
+                  dirs[:] = [d for d in dirs if d not in {".git", "android", "build", ".dart_tool"}]
+                  for fn in files:
+                      if "57d593b5" in fn.lower():
+                          src_icon = os.path.join(root, fn)
+                          break
+                  if src_icon:
+                      break
 
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName).setStreamHandler(
-            object : EventChannel.StreamHandler {{
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {{
-                    eventSink = events
-                }}
-                override fun onCancel(arguments: Any?) {{
-                    eventSink = null
-                }}
-            }}
-        )
+          if not src_icon or not os.path.isfile(src_icon):
+              print("ERROR: Could not find image_57d593b5.jpg in repository.")
+              sys.exit(1)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler {{ call, result ->
-            try {{
-                when (call.method) {{
-                    "requestPermissions" -> {{
-                        requestBtPermissions(result)
-                    }}
-                    "isEnabled" -> {{
-                        result.success(getBtAdapter()?.isEnabled == true)
-                    }}
-                    "openSettings" -> {{
-                        try {{
-                            val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {{
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }}
-                            startActivity(intent)
-                            result.success(true)
-                        }} catch (_: Exception) {{
-                            result.success(false)
-                        }}
-                    }}
-                    "getBondedDevices" -> {{
-                        val adapter = getBtAdapter()
-                        if (adapter == null || !adapter.isEnabled) {{
-                            result.success(emptyList>())
-                            return@setMethodCallHandler
-                        }}
-                        if (!hasConnectPermission()) {{
-                            result.success(emptyList>())
-                            return@setMethodCallHandler
-                        }}
-                        val list = ArrayList>()
-                        try {{
-                            adapter.bondedDevices?.forEach {{ dev ->
-                                list.add(
-                                    mapOf(
-                                        "name" to (dev.name ?: "جهاز مقترن"),
-                                        "address" to (dev.address ?: "")
-                                    )
-                                )
-                            }}
-                        }} catch (_: SecurityException) {{
-                        }}
-                        result.success(list)
-                    }}
-                    "connect" -> {{
-                        val address =
+          print(f"Found real icon source: {src_icon} ({os.path.getsize(src_icon)} bytes)")
+
+          os.makedirs("assets/icon", exist_ok=True)
+          converted_png = "assets/icon/ic_launcher_converted.png"
+
+          def is_valid_png(path):
+              if not os.path.isfile(path) or os.path.getsize(path) < 16:
+                  return False
+              with open(path, "rb") as f:
+                  return f.read(8) == b"\x89PNG\r\n\x1a\n"
+
+          def convert_with_pil(src, dst):
+              try:
+                  from PIL import Image
+                  with Image.open(src) as im:
+                      im = im.convert("RGBA").resize((512, 512))
+                      im.save(dst, format="PNG")
+                  return is_valid_png(dst)
+              except Exception as exc:
+                  print(f"PIL attempt failed: {exc}")
+                  return False
+
+          png_ok = convert_with_pil(src_icon, converted_png)
+
+          if not png_ok and shutil.which("apt-get"):
+              subprocess.run(
+                  ["sudo", "apt-get", "update", "-qq"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+                  check=False,
+              )
+              subprocess.run(
+                  ["sudo", "apt-get", "install", "-y", "-qq", "python3-pil"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+                  check=False,
+              )
+              png_ok = convert_with_pil(src_icon, converted_png)
+
+          if not png_ok and shutil.which("ffmpeg"):
+              res = subprocess.run(
+                  ["ffmpeg", "-y", "-i", src_icon, "-vf", "scale=512:512", converted_png],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              png_ok = res.returncode == 0 and is_valid_png(converted_png)
+
+          if not png_ok and shutil.which("convert"):
+              res = subprocess.run(
+                  ["convert", src_icon, "-resize", "512x512!", converted_png],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              png_ok = res.returncode == 0 and is_valid_png(converted_png)
+
+          if not png_ok:
+              print("ERROR: Failed to convert source JPEG/image into valid PNG.")
+              sys.exit(1)
+
+          res_dir = "android/app/src/main/res"
+          if os.path.isdir(res_dir):
+              for entry in os.listdir(res_dir):
+                  if entry.startswith("mipmap-anydpi"):
+                      shutil.rmtree(os.path.join(res_dir, entry), ignore_errors=True)
+
+          for folder in [
+              "mipmap-mdpi",
+              "mipmap-hdpi",
+              "mipmap-xhdpi",
+              "mipmap-xxhdpi",
+              "mipmap-xxxhdpi",
+          ]:
+              target_dir = os.path.join(res_dir, folder)
+              os.makedirs(target_dir, exist_ok=True)
+              for stale in [
+                  "ic_launcher.xml",
+                  "ic_launcher.webp",
+                  "ic_launcher_round.xml",
+                  "ic_launcher_round.webp",
+                  "ic_launcher_foreground.png",
+                  "ic_launcher_foreground.webp",
+                  "ic_launcher_background.png",
+                  "ic_launcher_background.webp",
+              ]:
+                  stale_path = os.path.join(target_dir, stale)
+                  if os.path.exists(stale_path):
+                      os.remove(stale_path)
+              shutil.copyfile(converted_png, os.path.join(target_dir, "ic_launcher.png"))
+              shutil.copyfile(converted_png, os.path.join(target_dir, "ic_launcher_round.png"))
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  content = f.read()
+              content = re.sub(r'android:label="[^"]*"', 'android:label="ثبت"', content)
+              content = re.sub(r'android:icon="[^"]*"', 'android:icon="@mipmap/ic_launcher"', content)
+              content = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@mipmap/ic_launcher_round"', content)
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(content)
+          EOF
+
+      - name: Update Home Screen Brand Text
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          path = "lib/main.dart"
+          if os.path.exists(path):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+
+              text = re.sub(
+                  r"(?<!•\s)BAHMAD THABET",
+                  "بحمــــــــــــــــد 👑",
+                  text,
+              )
+
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text)
+          EOF
+
+      - name: Update Computer Player Name
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          path = "lib/main.dart"
+          if os.path.exists(path):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+
+              text = re.sub(
+                  r"(?<=['\"])الكمبيوتر(?=['\"])",
+                  "الكمبيوتر🤖 (بحمد)",
+                  text,
+              )
+
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text)
+          EOF
+
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Rename APK Output
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/Bahmad-Thabet.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: Bahmad-Thabet-APK
+          path: build/app/outputs/flutter-apk/Bahmad-Thabet.apk

@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
-import 'package:permission_handler/permission_handler.dart';
 
 void main() {
   runApp(const ThabetApp());
@@ -866,7 +865,8 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
   List<BluetoothDevice> _bondedDevices = [];
   bool _loading = true;
   bool _connecting = false;
-  String _infoText = 'تأكد من اقتران الجهازين عبر إعدادات البلوتوث في الهاتف أولاً.';
+  String _infoText =
+      'تأكد من اقتران الجهازين عبر إعدادات البلوتوث في الهاتف أولاً.';
 
   @override
   void initState() {
@@ -877,18 +877,10 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
   Future<void> _initBluetooth() async {
     setState(() {
       _loading = true;
-      _infoText = 'جارٍ التحقق من صلاحيات البلوتوث...';
+      _infoText = 'جارٍ التحقق من حالة البلوتوث...';
     });
 
     try {
-      await [
-        Permission.bluetooth,
-        Permission.bluetoothConnect,
-        Permission.bluetoothScan,
-        Permission.bluetoothAdvertise,
-        Permission.locationWhenInUse,
-      ].request();
-
       final isEnabled = await _bluetooth.isEnabled ?? false;
       if (!isEnabled) {
         await _bluetooth.requestEnable();
@@ -901,13 +893,14 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
         _loading = false;
         _infoText = devices.isEmpty
             ? 'لا توجد أجهزة مقترنة. اقترن بهاتف صديقك من إعدادات البلوتوث ثم حدّث القائمة.'
-            : 'اختر جهاز صديقك للاتصال به (أحدهما يضغط اتصال، أو يبدأ الجلسة):';
+            : 'اختر جهاز صديقك وحدد لونك (أبيض أو أسود):';
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _infoText = 'تعذر الوصول للبلوتوث. تأكد من تفعيل البلوتوث ومنح الصلاحيات.';
+        _infoText =
+            'تعذر الوصول للبلوتوث. تأكد من تفعيل البلوتوث ومنح صلاحيات الأجهزة القريبة.';
       });
     }
   }
@@ -938,7 +931,7 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
       setState(() {
         _connecting = false;
         _infoText =
-            'فشل الاتصال. تأكد أن صديقك داخل شاشة اللعبة أو البلوتوث مفعّل لديه.';
+            'فشل الاتصال. تأكد أن البلوتوث مفعّل في الجهازين وأن الصديق قريب.';
       });
     }
   }
@@ -973,7 +966,10 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
                       : () async {
                           await _bluetooth.openSettings();
                         },
-                  icon: const Icon(Icons.settings_bluetooth, color: Colors.white70),
+                  icon: const Icon(
+                    Icons.settings_bluetooth,
+                    color: Colors.white70,
+                  ),
                   tooltip: 'إعدادات البلوتوث',
                 ),
               ],
@@ -2301,7 +2297,7 @@ class _GamePageState extends State<GamePage>
     _flyController.stop();
     setState(() {
       _flyingStone = null;
-      starter = isBluetoothMode ? 3 - starter : 3 - starter;
+      starter = 3 - starter;
       nextStarter = starter;
       turn = starter;
 

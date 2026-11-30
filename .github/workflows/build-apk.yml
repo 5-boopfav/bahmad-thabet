@@ -24,7 +24,7 @@ jobs:
       - name: Create Android Project
         run: flutter create . --platforms=android
 
-      - name: Configure Bluetooth Permissions & MinSdk
+      - name: Configure Bluetooth Permissions & Gradle Compatibility
         run: |
           python3 - << 'EOF'
           import os, re
@@ -58,9 +58,11 @@ jobs:
                   with open(gradle_path, "w", encoding="utf-8") as f:
                       f.write(g)
 
-          # ضمان توافق namespace لحزمة flutter_bluetooth_serial مع AGP الحديث
-          fix_script = """
-          allprojects {
+          root_gradle = "android/build.gradle"
+          if os.path.exists(root_gradle):
+              with open(root_gradle, "r", encoding="utf-8") as f:
+                  rg = f.read()
+              ns_hook = """
               subprojects { subproject ->
                   afterEvaluate {
                       if (subproject.hasProperty("android")) {
@@ -70,16 +72,11 @@ jobs:
                       }
                   }
               }
-          }
-          """
-          for root_gradle in ["android/build.gradle", "android/build.gradle.kts"]:
-              if os.path.exists(root_gradle):
-                  with open(root_gradle, "r", encoding="utf-8") as f:
-                      rg = f.read()
-                  if "subproject.android.namespace" not in rg and root_gradle.endswith(".gradle"):
-                      rg += "\n" + fix_script
-                      with open(root_gradle, "w", encoding="utf-8") as f:
-                          f.write(rg)
+              """
+              if "subproject.android.namespace" not in rg:
+                  rg += "\n" + ns_hook
+                  with open(root_gradle, "w", encoding="utf-8") as f:
+                      f.write(rg)
           EOF
 
       - name: Generate Sound WAV Files
@@ -162,7 +159,6 @@ jobs:
           png_ok = convert_with_pil(src_icon, converted_png)
 
           if not png_ok and shutil.which("apt-get"):
-              print("Installing python3-pil via apt-get...")
               subprocess.run(
                   ["sudo", "apt-get", "update", "-qq"],
                   stdout=subprocess.DEVNULL,
@@ -196,8 +192,6 @@ jobs:
           if not png_ok:
               print("ERROR: Failed to convert source JPEG/image into valid PNG.")
               sys.exit(1)
-
-          print(f"CONVERTED_FROM_REAL_IMAGE: {converted_png} ({os.path.getsize(converted_png)} bytes)")
 
           res_dir = "android/app/src/main/res"
           if os.path.isdir(res_dir):

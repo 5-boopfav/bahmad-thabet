@@ -10,7 +10,6 @@ dependencies:
   flutter:
     sdk: flutter
   audioplayers: ^6.1.0
-  flutter_bluetooth_serial: ^0.4.0
 
 dev_dependencies:
   flutter_test:

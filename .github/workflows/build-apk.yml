@@ -24,6 +24,64 @@ jobs:
       - name: Create Android Project
         run: flutter create . --platforms=android
 
+      - name: Configure Bluetooth Permissions & MinSdk
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  content = f.read()
+
+              perms = """
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+              <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+              """
+              if "android.permission.BLUETOOTH_CONNECT" not in content:
+                  content = content.replace("<application", perms + "\n    <application", 1)
+
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(content)
+
+          for gradle_path in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              if os.path.exists(gradle_path):
+                  with open(gradle_path, "r", encoding="utf-8") as f:
+                      g = f.read()
+                  g = re.sub(r"minSdk\s*=?\s*flutter\.minSdkVersion", "minSdk = 21", g)
+                  g = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 21", g)
+                  with open(gradle_path, "w", encoding="utf-8") as f:
+                      f.write(g)
+
+          # ضمان توافق namespace لحزمة flutter_bluetooth_serial مع AGP الحديث
+          fix_script = """
+          allprojects {
+              subprojects { subproject ->
+                  afterEvaluate {
+                      if (subproject.hasProperty("android")) {
+                          if (subproject.android.namespace == null) {
+                              subproject.android.namespace = subproject.group.toString()
+                          }
+                      }
+                  }
+              }
+          }
+          """
+          for root_gradle in ["android/build.gradle", "android/build.gradle.kts"]:
+              if os.path.exists(root_gradle):
+                  with open(root_gradle, "r", encoding="utf-8") as f:
+                      rg = f.read()
+                  if "subproject.android.namespace" not in rg and root_gradle.endswith(".gradle"):
+                      rg += "\n" + fix_script
+                      with open(root_gradle, "w", encoding="utf-8") as f:
+                          f.write(rg)
+          EOF
+
       - name: Generate Sound WAV Files
         run: |
           mkdir -p assets/sounds

@@ -27,46 +27,7 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      - name: Fix jcenter(), Namespace & compileSdk in Cached Plugins
-        run: |
-          python3 - << 'EOF'
-          import os, re, glob
-
-          cache_roots = [
-              os.path.expanduser("~/.pub-cache"),
-              "/home/runner/.pub-cache",
-          ]
-
-          gradle_files = []
-          for root in cache_roots:
-              if os.path.isdir(root):
-                  gradle_files.extend(glob.glob(os.path.join(root, "**", "build.gradle"), recursive=True))
-                  gradle_files.extend(glob.glob(os.path.join(root, "**", "build.gradle.kts"), recursive=True))
-
-          for gf in set(gradle_files):
-              try:
-                  with open(gf, "r", encoding="utf-8") as f:
-                      txt = f.read()
-                  orig = txt
-                  txt = re.sub(r"\bjcenter\s*\(\s*\)", "mavenCentral()", txt)
-                  txt = re.sub(r"\bcompileSdkVersion\s+\d+", "compileSdkVersion 35", txt)
-                  txt = re.sub(r"\bcompileSdk\s*=?\s*\d+", "compileSdk = 35", txt)
-                  if "flutter_bluetooth_serial" in gf and "namespace " not in txt:
-                      txt = re.sub(
-                          r"(android\s*\{)",
-                          r'\1\n    namespace "io.github.edufolly.flutterbluetoothserial"',
-                          txt,
-                          count=1,
-                      )
-                  if txt != orig:
-                      with open(gf, "w", encoding="utf-8") as f:
-                          f.write(txt)
-                      print(f"Patched: {gf}")
-              except Exception as e:
-                  print(f"Skip {gf}: {e}")
-          EOF
-
-      - name: Configure Bluetooth Permissions & Gradle Compatibility
+      - name: Configure Bluetooth Permissions & Native SPP Bridge
         run: |
           python3 - << 'EOF'
           import os, re
@@ -97,31 +58,279 @@ jobs:
                       g = f.read()
                   g = re.sub(r"minSdk\s*=?\s*flutter\.minSdkVersion", "minSdk = 21", g)
                   g = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 21", g)
-                  g = re.sub(r"compileSdk\s*=?\s*flutter\.compileSdkVersion", "compileSdk = 35", g)
-                  g = re.sub(r"compileSdkVersion\s+flutter\.compileSdkVersion", "compileSdkVersion 35", g)
                   with open(gradle_path, "w", encoding="utf-8") as f:
                       f.write(g)
 
-          root_gradle = "android/build.gradle"
-          if os.path.exists(root_gradle):
-              with open(root_gradle, "r", encoding="utf-8") as f:
-                  rg = f.read()
-              sub_hook = """
-              subprojects { subproject ->
-                  afterEvaluate {
-                      if (subproject.hasProperty("android")) {
-                          if (subproject.android.namespace == null) {
-                              subproject.android.namespace = subproject.group.toString()
-                          }
-                          subproject.android.compileSdkVersion 35
-                      }
-                  }
-              }
-              """
-              if "subproject.android.namespace" not in rg:
-                  rg += "\n" + sub_hook
-                  with open(root_gradle, "w", encoding="utf-8") as f:
-                      f.write(rg)
+          main_activity_kt = "android/app/src/main/kotlin/com/example/bahmad_thabet/MainActivity.kt"
+          kt_dir = os.path.dirname(main_activity_kt)
+          if not os.path.exists(main_activity_kt):
+              for root, _, files in os.walk("android/app/src/main/kotlin"):
+                  for fn in files:
+                      if fn == "MainActivity.kt":
+                          main_activity_kt = os.path.join(root, fn)
+                          break
+
+          if os.path.exists(main_activity_kt):
+              with open(main_activity_kt, "r", encoding="utf-8") as f:
+                  src = f.read()
+
+              pkg_match = re.search(r"package\s+([a-zA-Z0-9_.]+)", src)
+              pkg_name = pkg_match.group(1) if pkg_match else "com.example.bahmad_thabet"
+
+              bridge_code = f"""package {pkg_name}
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.UUID
+import java.util.concurrent.Executors
+
+class MainActivity : FlutterActivity() {{
+    private val channelName = "com.bahmad.thabet/bluetooth"
+    private val eventChannelName = "com.bahmad.thabet/bluetooth_events"
+    private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    private val reqPermCode = 9042
+
+    private val ioExecutor = Executors.newCachedThreadPool()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var activeSocket: BluetoothSocket? = null
+
+    @Volatile
+    private var eventSink: EventChannel.EventSink? = null
+
+    private var pendingPermResult: MethodChannel.Result? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+        super.configureFlutterEngine(flutterEngine)
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName).setStreamHandler(
+            object : EventChannel.StreamHandler {{
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {{
+                    eventSink = events
+                }}
+                override fun onCancel(arguments: Any?) {{
+                    eventSink = null
+                }}
+            }}
+        )
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler {{ call, result ->
+            try {{
+                when (call.method) {{
+                    "requestPermissions" -> {{
+                        requestBtPermissions(result)
+                    }}
+                    "isEnabled" -> {{
+                        result.success(getBtAdapter()?.isEnabled == true)
+                    }}
+                    "openSettings" -> {{
+                        try {{
+                            val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {{
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }}
+                            startActivity(intent)
+                            result.success(true)
+                        }} catch (_: Exception) {{
+                            result.success(false)
+                        }}
+                    }}
+                    "getBondedDevices" -> {{
+                        val adapter = getBtAdapter()
+                        if (adapter == null || !adapter.isEnabled) {{
+                            result.success(emptyList>())
+                            return@setMethodCallHandler
+                        }}
+                        if (!hasConnectPermission()) {{
+                            result.success(emptyList>())
+                            return@setMethodCallHandler
+                        }}
+                        val list = ArrayList>()
+                        try {{
+                            adapter.bondedDevices?.forEach {{ dev ->
+                                list.add(
+                                    mapOf(
+                                        "name" to (dev.name ?: "جهاز مقترن"),
+                                        "address" to (dev.address ?: "")
+                                    )
+                                )
+                            }}
+                        }} catch (_: SecurityException) {{
+                        }}
+                        result.success(list)
+                    }}
+                    "connect" -> {{
+                        val address = call.argument<String>("address") ?: ""
+                        connectToAddress(address, result)
+                    }}
+                    "send" -> {{
+                        val line = call.argument<String>("line") ?: ""
+                        sendLine(line, result)
+                    }}
+                    "disconnect" -> {{
+                        closeSocket()
+                        result.success(true)
+                    }}
+                    else -> result.notImplemented()
+                }}
+            }} catch (e: Exception) {{
+                result.error("BT_ERR", e.message, null)
+            }}
+        }}
+    }}
+
+    private fun getBtAdapter(): BluetoothAdapter? {{
+        return try {{
+            val manager = getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager
+            manager?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+        }} catch (_: Exception) {{
+            null
+        }}
+    }}
+
+    private fun hasConnectPermission(): Boolean {{
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {{
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        }} else {{
+            true
+        }}
+    }}
+
+    private fun requestBtPermissions(result: MethodChannel.Result) {{
+        val needed = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {{
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {{
+                needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }}
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {{
+                needed.add(Manifest.permission.BLUETOOTH_SCAN)
+            }}
+        }} else {{
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {{
+                needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            }}
+        }}
+
+        if (needed.isEmpty()) {{
+            result.success(true)
+            return
+        }}
+
+        pendingPermResult = result
+        try {{
+            ActivityCompat.requestPermissions(this, needed.toTypedArray(), reqPermCode)
+        }} catch (_: Exception) {{
+            pendingPermResult = null
+            result.success(false)
+        }}
+    }}
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {{
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == reqPermCode) {{
+            val granted = grantResults.isNotEmpty() && grantResults.all {{ it == PackageManager.PERMISSION_GRANTED }}
+            pendingPermResult?.success(granted)
+            pendingPermResult = null
+        }}
+    }}
+
+    private fun connectToAddress(address: String, result: MethodChannel.Result) {{
+        ioExecutor.execute {{
+            try {{
+                closeSocket()
+                val adapter = getBtAdapter()
+                if (adapter == null || !adapter.isEnabled || address.isEmpty()) {{
+                    mainHandler.post {{ result.success(false) }}
+                    return@execute
+                }}
+                val device = adapter.getRemoteDevice(address)
+                val socket = device.createRfcommSocketToServiceRecord(sppUuid)
+                try {{
+                    adapter.cancelDiscovery()
+                }} catch (_: Exception) {{
+                }}
+                socket.connect()
+                activeSocket = socket
+                startReaderLoop(socket)
+                mainHandler.post {{ result.success(true) }}
+            }} catch (_: Exception) {{
+                closeSocket()
+                mainHandler.post {{ result.success(false) }}
+            }}
+        }}
+    }}
+
+    private fun startReaderLoop(socket: BluetoothSocket) {{
+        ioExecutor.execute {{
+            try {{
+                val reader = BufferedReader(InputStreamReader(socket.inputStream, "UTF-8"))
+                while (true) {{
+                    val line = reader.readLine() ?: break
+                    mainHandler.post {{
+                        eventSink?.success(line)
+                    }}
+                }}
+            }} catch (_: Exception) {{
+            }} finally {{
+                mainHandler.post {{
+                    eventSink?.success("__BT_DISCONNECTED__")
+                }}
+            }}
+        }}
+    }}
+
+    private fun sendLine(line: String, result: MethodChannel.Result) {{
+        val sock = activeSocket
+        if (sock == null || !sock.isConnected) {{
+            result.success(false)
+            return
+        }}
+        ioExecutor.execute {{
+            try {{
+                val writer = OutputStreamWriter(sock.outputStream, "UTF-8")
+                writer.write(line + "\\n")
+                writer.flush()
+                mainHandler.post {{ result.success(true) }}
+            }} catch (_: Exception) {{
+                mainHandler.post {{ result.success(false) }}
+            }}
+        }}
+    }}
+
+    private fun closeSocket() {{
+        try {{
+            activeSocket?.close()
+        }} catch (_: Exception) {{
+        }}
+        activeSocket = null
+    }}
+
+    override fun onDestroy() {{
+        closeSocket()
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }}
+}}
+"""
+              with open(main_activity_kt, "w", encoding="utf-8") as f:
+                  f.write(bridge_code)
           EOF
 
       - name: Generate Sound WAV Files

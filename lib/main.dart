@@ -83,6 +83,25 @@ class BtBridge {
     }
   }
 
+  static Future<bool> startServer() async {
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('startServer')
+          .timeout(const Duration(seconds: 5));
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> cancelServer() async {
+    try {
+      await _channel
+          .invokeMethod('cancelServer')
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
   static Future<bool> connect(String address) async {
     try {
       final ok = await _channel
@@ -959,6 +978,9 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
   List<BtDeviceInfo> _bondedDevices = [];
   bool _loading = true;
   bool _connecting = false;
+  bool _waitingForPeer = false;
+  int _serverRole = 1;
+  StreamSubscription<String>? _waitSub;
   String _infoText =
       'تأكد من اقتران الجهازين عبر إعدادات البلوتوث في الهاتف أولاً.';
 
@@ -972,10 +994,26 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
     });
   }
 
+  @override
+  void dispose() {
+    _waitSub?.cancel();
+    if (_waitingForPeer) {
+      unawaited(BtBridge.cancelServer());
+    }
+    super.dispose();
+  }
+
   Future<void> _initBluetooth() async {
     if (!mounted) return;
+    _waitSub?.cancel();
+    if (_waitingForPeer) {
+      await BtBridge.cancelServer();
+    }
+    if (!mounted) return;
+
     setState(() {
       _loading = true;
+      _waitingForPeer = false;
       _infoText = 'جارٍ التحقق من حالة البلوتوث...';
     });
 
@@ -1001,9 +1039,52 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
     setState(() {
       _bondedDevices = devices;
       _loading = false;
-      _infoText = devices.isEmpty
-          ? 'لا توجد أجهزة مقترنة. اقترن بهاتف صديقك من إعدادات البلوتوث ثم حدّث القائمة.'
-          : 'اختر جهاز صديقك وحدد لونك (أبيض أو أسود):';
+      _infoText =
+          'اختر «انتظار اتصال صديق» أو اختر جهاز صديقك من الأجهزة المقترنة:';
+    });
+  }
+
+  Future<void> _startWaitForFriend({int localPlayer = 1}) async {
+    if (_connecting || !mounted) return;
+    _waitSub?.cancel();
+    _serverRole = localPlayer;
+
+    setState(() {
+      _waitingForPeer = true;
+      _infoText =
+          'بانتظار اتصال صديقك (${localPlayer == 1 ? 'أبيض' : 'أسود'})...';
+    });
+
+    _waitSub = BtBridge.lineStream.listen((line) {
+      if (!mounted) return;
+      if (line == '__BT_CLIENT_CONNECTED__') {
+        _waitSub?.cancel();
+        _waitingForPeer = false;
+        widget.onConnected(_serverRole, 'صديقك');
+      }
+    });
+
+    final started = await BtBridge.startServer();
+    if (!mounted) return;
+
+    if (!started) {
+      _waitSub?.cancel();
+      setState(() {
+        _waitingForPeer = false;
+        _infoText =
+            'تعذر فتح وضع الانتظار. تأكد من تفعيل البلوتوث وصلاحيات الأجهزة القريبة.';
+      });
+    }
+  }
+
+  Future<void> _stopWaitForFriend() async {
+    _waitSub?.cancel();
+    await BtBridge.cancelServer();
+    if (!mounted) return;
+    setState(() {
+      _waitingForPeer = false;
+      _infoText =
+          'اختر «انتظار اتصال صديق» أو اختر جهاز صديقك من الأجهزة المقترنة:';
     });
   }
 
@@ -1011,7 +1092,7 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
     BtDeviceInfo device, {
     required int localPlayer,
   }) async {
-    if (_connecting || !mounted) return;
+    if (_connecting || _waitingForPeer || !mounted) return;
     setState(() {
       _connecting = true;
       _infoText = 'جارٍ الاتصال بـ ${device.name}...';
@@ -1026,7 +1107,7 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
       setState(() {
         _connecting = false;
         _infoText =
-            'تعذر الاتصال بالجهاز. تأكد أن الصديق قريب وأن البلوتوث مفعّل في كلا الهاتفين.';
+            'تعذر الاتصال بالجهاز. تأكد أن الصديق ضغط «انتظار اتصال صديق» وأن البلوتوث مفعّل في الهاتفين.';
       });
     }
   }
@@ -1072,6 +1153,97 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
               style: const TextStyle(color: Colors.white70, fontSize: 13),
             ),
             const SizedBox(height: 14),
+            if (!_loading && !_connecting) ...[
+              if (_waitingForPeer)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(.05),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: widget.theme.accent.withOpacity(.45),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      CircularProgressIndicator(color: widget.theme.accent),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'الجهاز في وضع الاستقبال وينتظر دخول صديقك...',
+                        style: TextStyle(color: Colors.white, fontSize: 13),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _stopWaitForFriend,
+                        icon: const Icon(Icons.close, color: Colors.white70),
+                        label: const Text(
+                          'إلغاء الانتظار',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(.05),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Column(
+                    children: [
+                      const Text(
+                        'انتظار اتصال صديق (الطرف المستقبل)',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: () =>
+                                  _startWaitForFriend(localPlayer: 1),
+                              icon: const Icon(Icons.bluetooth_searching),
+                              label: const Text('انتظار (أبيض)'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: widget.theme.accent,
+                                foregroundColor: Colors.black87,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () =>
+                                  _startWaitForFriend(localPlayer: 2),
+                              icon: const Icon(
+                                Icons.bluetooth_searching,
+                                color: Colors.white,
+                              ),
+                              label: const Text(
+                                'انتظار (أسود)',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: Colors.white38),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 12),
+            ],
             if (_loading || _connecting)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 20),
@@ -1091,7 +1263,7 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
               )
             else
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 280),
+                constraints: const BoxConstraints(maxHeight: 240),
                 child: ListView.separated(
                   shrinkWrap: true,
                   itemCount: _bondedDevices.length,
@@ -1119,8 +1291,9 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
                         spacing: 6,
                         children: [
                           FilledButton(
-                            onPressed: () =>
-                                _connectToDevice(d, localPlayer: 1),
+                            onPressed: _waitingForPeer
+                                ? null
+                                : () => _connectToDevice(d, localPlayer: 1),
                             style: FilledButton.styleFrom(
                               backgroundColor: widget.theme.accent,
                               foregroundColor: Colors.black87,
@@ -1130,8 +1303,9 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
                             child: const Text('أبيض'),
                           ),
                           OutlinedButton(
-                            onPressed: () =>
-                                _connectToDevice(d, localPlayer: 2),
+                            onPressed: _waitingForPeer
+                                ? null
+                                : () => _connectToDevice(d, localPlayer: 2),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: Colors.white,
                               side: const BorderSide(color: Colors.white38),
@@ -1367,6 +1541,7 @@ class _GamePageState extends State<GamePage>
     _btConnected = true;
     _btSub = BtBridge.lineStream.listen((rawLine) {
       if (!mounted) return;
+      if (rawLine == '__BT_CLIENT_CONNECTED__') return;
       if (rawLine == '__BT_DISCONNECTED__') {
         setState(() {
           _btConnected = false;

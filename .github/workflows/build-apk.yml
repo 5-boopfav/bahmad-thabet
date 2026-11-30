@@ -24,6 +24,45 @@ jobs:
       - name: Create Android Project
         run: flutter create . --platforms=android
 
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Fix jcenter() & Namespace in Cached Plugins
+        run: |
+          python3 - << 'EOF'
+          import os, re, glob
+
+          cache_roots = [
+              os.path.expanduser("~/.pub-cache"),
+              "/home/runner/.pub-cache",
+          ]
+
+          gradle_files = []
+          for root in cache_roots:
+              if os.path.isdir(root):
+                  gradle_files.extend(glob.glob(os.path.join(root, "**", "build.gradle"), recursive=True))
+
+          for gf in set(gradle_files):
+              try:
+                  with open(gf, "r", encoding="utf-8") as f:
+                      txt = f.read()
+                  orig = txt
+                  txt = re.sub(r"\bjcenter\s*\(\s*\)", "mavenCentral()", txt)
+                  if "flutter_bluetooth_serial" in gf and "namespace " not in txt:
+                      txt = re.sub(
+                          r"(android\s*\{)",
+                          r'\1\n    namespace "io.github.edufolly.flutterbluetoothserial"',
+                          txt,
+                          count=1,
+                      )
+                  if txt != orig:
+                      with open(gf, "w", encoding="utf-8") as f:
+                          f.write(txt)
+                      print(f"Patched: {gf}")
+              except Exception as e:
+                  print(f"Skip {gf}: {e}")
+          EOF
+
       - name: Configure Bluetooth Permissions & Gradle Compatibility
         run: |
           python3 - << 'EOF'
@@ -252,7 +291,7 @@ jobs:
               )
 
               with open(path, "w", encoding="utf-8") as f:
-                  f.write(text)
+                  text = f.read()
           EOF
 
       - name: Update Computer Player Name
@@ -274,9 +313,6 @@ jobs:
               with open(path, "w", encoding="utf-8") as f:
                   f.write(text)
           EOF
-
-      - name: Install Dependencies
-        run: flutter pub get
 
       - name: Build APK
         run: flutter build apk --release

@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 void main() {
   runApp(const ThabetApp());
@@ -350,6 +354,13 @@ class HomePage extends StatelessWidget {
                 const SizedBox(height: 13),
                 _button(
                   context,
+                  'العب مع صديق بالبلوتوث',
+                  Icons.bluetooth_connected,
+                  () => _openBluetoothLobby(context),
+                ),
+                const SizedBox(height: 13),
+                _button(
+                  context,
                   'قواعد اللعبة',
                   Icons.menu_book,
                   () => rules(context),
@@ -424,7 +435,14 @@ class HomePage extends StatelessWidget {
     );
   }
 
-  void _start(BuildContext context, bool computer, int difficulty) {
+  void _start(
+    BuildContext context,
+    bool computer,
+    int difficulty, {
+    BluetoothConnection? btConnection,
+    int? btLocalPlayer,
+    String? btPeerName,
+  }) {
     sound();
     vibrate();
     Navigator.push(
@@ -442,7 +460,34 @@ class HomePage extends StatelessWidget {
           playMillSound: playMillSound,
           playRemoveSound: playRemoveSound,
           vibrate: vibrate,
+          btConnection: btConnection,
+          btLocalPlayer: btLocalPlayer,
+          btPeerName: btPeerName,
         ),
+      ),
+    );
+  }
+
+  void _openBluetoothLobby(BuildContext context) {
+    sound();
+    vibrate();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xff2b2c2e),
+      builder: (ctx) => BluetoothLobbySheet(
+        theme: theme,
+        onConnected: (connection, localPlayer, peerName) {
+          Navigator.pop(ctx);
+          _start(
+            context,
+            false,
+            1,
+            btConnection: connection,
+            btLocalPlayer: localPlayer,
+            btPeerName: peerName,
+          );
+        },
       ),
     );
   }
@@ -798,6 +843,231 @@ class HomePage extends StatelessWidget {
   }
 }
 
+class BluetoothLobbySheet extends StatefulWidget {
+  final BoardTheme theme;
+  final void Function(
+    BluetoothConnection connection,
+    int localPlayer,
+    String peerName,
+  ) onConnected;
+
+  const BluetoothLobbySheet({
+    super.key,
+    required this.theme,
+    required this.onConnected,
+  });
+
+  @override
+  State<BluetoothLobbySheet> createState() => _BluetoothLobbySheetState();
+}
+
+class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
+  final FlutterBluetoothSerial _bluetooth = FlutterBluetoothSerial.instance;
+  List<BluetoothDevice> _bondedDevices = [];
+  bool _loading = true;
+  bool _connecting = false;
+  String _infoText = 'تأكد من اقتران الجهازين عبر إعدادات البلوتوث في الهاتف أولاً.';
+
+  @override
+  void initState() {
+    super.initState();
+    _initBluetooth();
+  }
+
+  Future<void> _initBluetooth() async {
+    setState(() {
+      _loading = true;
+      _infoText = 'جارٍ التحقق من صلاحيات البلوتوث...';
+    });
+
+    try {
+      await [
+        Permission.bluetooth,
+        Permission.bluetoothConnect,
+        Permission.bluetoothScan,
+        Permission.bluetoothAdvertise,
+        Permission.locationWhenInUse,
+      ].request();
+
+      final isEnabled = await _bluetooth.isEnabled ?? false;
+      if (!isEnabled) {
+        await _bluetooth.requestEnable();
+      }
+
+      final devices = await _bluetooth.getBondedDevices();
+      if (!mounted) return;
+      setState(() {
+        _bondedDevices = devices;
+        _loading = false;
+        _infoText = devices.isEmpty
+            ? 'لا توجد أجهزة مقترنة. اقترن بهاتف صديقك من إعدادات البلوتوث ثم حدّث القائمة.'
+            : 'اختر جهاز صديقك للاتصال به (أحدهما يضغط اتصال، أو يبدأ الجلسة):';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _infoText = 'تعذر الوصول للبلوتوث. تأكد من تفعيل البلوتوث ومنح الصلاحيات.';
+      });
+    }
+  }
+
+  Future<void> _connectToDevice(
+    BluetoothDevice device, {
+    required int localPlayer,
+  }) async {
+    if (_connecting) return;
+    setState(() {
+      _connecting = true;
+      _infoText = 'جارٍ الاتصال بـ ${device.name ?? device.address}...';
+    });
+
+    try {
+      final connection = await BluetoothConnection.toAddress(device.address);
+      if (!mounted) {
+        connection.dispose();
+        return;
+      }
+      widget.onConnected(
+        connection,
+        localPlayer,
+        device.name ?? 'صديقك',
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _connecting = false;
+        _infoText =
+            'فشل الاتصال. تأكد أن صديقك داخل شاشة اللعبة أو البلوتوث مفعّل لديه.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                IconButton(
+                  onPressed: _connecting ? null : _initBluetooth,
+                  icon: Icon(Icons.refresh, color: widget.theme.accent),
+                  tooltip: 'تحديث الأجهزة',
+                ),
+                Text(
+                  'اللعب بالبلوتوث',
+                  style: TextStyle(
+                    fontSize: 21,
+                    fontWeight: FontWeight.bold,
+                    color: widget.theme.accent,
+                  ),
+                ),
+                IconButton(
+                  onPressed: _connecting
+                      ? null
+                      : () async {
+                          await _bluetooth.openSettings();
+                        },
+                  icon: const Icon(Icons.settings_bluetooth, color: Colors.white70),
+                  tooltip: 'إعدادات البلوتوث',
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _infoText,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+            const SizedBox(height: 14),
+            if (_loading || _connecting)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: CircularProgressIndicator(color: widget.theme.accent),
+              )
+            else if (_bondedDevices.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    await _bluetooth.openSettings();
+                  },
+                  icon: Icon(Icons.bluetooth, color: widget.theme.accent),
+                  label: const Text(
+                    'فتح إعدادات البلوتوث للاقتران',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 280),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _bondedDevices.length,
+                  separatorBuilder: (_, __) =>
+                      const Divider(color: Colors.white12, height: 1),
+                  itemBuilder: (context, index) {
+                    final d = _bondedDevices[index];
+                    return ListTile(
+                      leading: Icon(
+                        Icons.phone_android,
+                        color: widget.theme.accent,
+                      ),
+                      title: Text(
+                        d.name ?? 'جهاز غير مسمى',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      subtitle: Text(
+                        d.address,
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 11,
+                        ),
+                      ),
+                      trailing: Wrap(
+                        spacing: 6,
+                        children: [
+                          FilledButton(
+                            onPressed: () =>
+                                _connectToDevice(d, localPlayer: 1),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: widget.theme.accent,
+                              foregroundColor: Colors.black87,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                            ),
+                            child: const Text('أبيض'),
+                          ),
+                          OutlinedButton(
+                            onPressed: () =>
+                                _connectToDevice(d, localPlayer: 2),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Colors.white38),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                            ),
+                            child: const Text('أسود'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _FlyingStone {
   final int player;
   final Offset startOffset;
@@ -822,6 +1092,9 @@ class GamePage extends StatefulWidget {
   final VoidCallback playMillSound;
   final VoidCallback playRemoveSound;
   final VoidCallback vibrate;
+  final BluetoothConnection? btConnection;
+  final int? btLocalPlayer;
+  final String? btPeerName;
 
   const GamePage({
     super.key,
@@ -836,6 +1109,9 @@ class GamePage extends StatefulWidget {
     required this.playMillSound,
     required this.playRemoveSound,
     required this.vibrate,
+    this.btConnection,
+    this.btLocalPlayer,
+    this.btPeerName,
   });
 
   @override
@@ -915,8 +1191,21 @@ class _GamePageState extends State<GamePage>
   Timer? clock;
   Timer? aiTimer;
 
+  StreamSubscription<Uint8List>? _btSub;
+  String _btBuffer = '';
+  bool _btConnected = false;
+
   String status = '';
   String winReason = '';
+
+  bool get isBluetoothMode => widget.btConnection != null;
+  int get localBtPlayer => widget.btLocalPlayer ?? 1;
+
+  bool get isMyTurnInBluetooth {
+    if (!isBluetoothMode) return true;
+    final activeActor = pendingRemoval ?? turn;
+    return activeActor == localBtPlayer;
+  }
 
   int get playerCount => board.where((v) => v == 1).length;
   int get computerCount => board.where((v) => v == 2).length;
@@ -939,9 +1228,11 @@ class _GamePageState extends State<GamePage>
   @override
   void initState() {
     super.initState();
-    starter = nextStarter;
+    starter = isBluetoothMode ? 1 : nextStarter;
     turn = starter;
-    status = 'دور ${playerName(turn)}: ضع حجرًا';
+    status = isBluetoothMode
+        ? 'متصل بالبلوتوث (${playerName(localBtPlayer)}) • دور ${playerName(turn)}'
+        : 'دور ${playerName(turn)}: ضع حجرًا';
 
     _flyController = AnimationController(
       vsync: this,
@@ -975,6 +1266,10 @@ class _GamePageState extends State<GamePage>
 
     mills = _createMills();
 
+    if (isBluetoothMode) {
+      _setupBluetoothListener();
+    }
+
     clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && !paused && winner == null && !replayMode) {
         setState(() => seconds++);
@@ -982,6 +1277,69 @@ class _GamePageState extends State<GamePage>
     });
 
     _scheduleComputer();
+  }
+
+  void _setupBluetoothListener() {
+    final conn = widget.btConnection;
+    if (conn == null) return;
+    _btConnected = true;
+
+    _btSub = conn.input?.listen(
+      (Uint8List data) {
+        _btBuffer += utf8.decode(data, allowMalformed: true);
+        while (_btBuffer.contains('\n')) {
+          final newlineIdx = _btBuffer.indexOf('\n');
+          final rawLine = _btBuffer.substring(0, newlineIdx).trim();
+          _btBuffer = _btBuffer.substring(newlineIdx + 1);
+          if (rawLine.isNotEmpty) {
+            _handleBluetoothMessage(rawLine);
+          }
+        }
+      },
+      onDone: () {
+        if (!mounted) return;
+        setState(() {
+          _btConnected = false;
+          status = 'انقطع اتصال البلوتوث مع الصديق';
+        });
+      },
+      onError: (_) {
+        if (!mounted) return;
+        setState(() {
+          _btConnected = false;
+          status = 'حدث خطأ في اتصال البلوتوث';
+        });
+      },
+    );
+  }
+
+  void _sendBluetoothAction(Map<String, dynamic> payload) {
+    if (!isBluetoothMode || !_btConnected) return;
+    try {
+      final line = '${jsonEncode(payload)}\n';
+      widget.btConnection?.output.add(Uint8List.fromList(utf8.encode(line)));
+    } catch (_) {}
+  }
+
+  void _handleBluetoothMessage(String raw) {
+    if (!mounted) return;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final type = map['t'] as String?;
+      if (type == 'place') {
+        final idx = map['i'] as int;
+        _placeStone(idx, fromRemote: true);
+      } else if (type == 'move') {
+        final from = map['f'] as int;
+        final to = map['to'] as int;
+        _moveStone(from, to, fromRemote: true);
+      } else if (type == 'remove') {
+        final idx = map['i'] as int;
+        _removeStone(idx, fromRemote: true);
+      } else if (type == 'restart') {
+        _restart(fromRemote: true);
+      }
+    } catch (_) {}
   }
 
   void _finishGame(int winPlayer, String reason, String statusText) {
@@ -1223,13 +1581,9 @@ class _GamePageState extends State<GamePage>
     return count;
   }
 
-  /// يحسب قوة تشكيل «الدوار» للاعب p:
-  /// يشمل وجود صف/خط مكتمل أو شبه مكتمل مع حجر أو نقطة متصلة تسمح
-  /// بإغلاق «ثبّت» ثم التحرك لنقطة مجاورة وإعادة تشكيل «ثبّت» بشكل متكرر.
   double _evaluateRotatorPotential(int p, {required bool includePlacementPrep}) {
     double score = 0.0;
 
-    // 1. رصد حجر متحرّك حالياً يمكنه تكوين «ثبّت» في نقلة، أو يمتلك نقطة مجاورة قادرة على تكوين «ثبّت»
     for (int from = 0; from < 24; from++) {
       if (board[from] != p) continue;
 
@@ -1246,13 +1600,13 @@ class _GamePageState extends State<GamePage>
           millReadyNeighbors++;
           score += 36.0;
 
-          // تحقق هل توجد نقطة مجاورة أخرى حول n تتيح الارتداد وإعادة تشكيل «ثبّت»
           for (final n2 in near[n]) {
             if (board[n2] == 0 && n2 != from) {
               board[n] = p;
               board[n2] = 0;
               for (final backTarget in near[n2]) {
-                if (backTarget == n || (board[backTarget] == 0 && backTarget != n2)) {
+                if (backTarget == n ||
+                    (board[backTarget] == 0 && backTarget != n2)) {
                   board[n2] = 0;
                   board[backTarget] = p;
                   if (hasMill(backTarget, p)) {
@@ -1272,7 +1626,6 @@ class _GamePageState extends State<GamePage>
       }
     }
 
-    // 2. التحضير المبكر للدوار منذ مرحلة الرص أو الخطوط المتداخلة
     if (includePlacementPrep) {
       for (final m in mills) {
         int own = 0;
@@ -1288,7 +1641,6 @@ class _GamePageState extends State<GamePage>
         }
         if (own == 2 && empty == 1 && emptyIdx != -1) {
           score += 22.0;
-          // إذا كانت النقطة الفارغة متصلة بنقطة فارغة أخرى على خط آخر
           for (final adj in near[emptyIdx]) {
             if (board[adj] == 0) {
               score += 12.0;
@@ -1310,7 +1662,6 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
-  /// يحسب قوة محاصرة الخصم (3 - p) وتقييد حركات أحجاره
   double _evaluateEncirclement(int aiPlayer) {
     final opp = 3 - aiPlayer;
     double score = 0.0;
@@ -1336,7 +1687,6 @@ class _GamePageState extends State<GamePage>
           score -= freeAdj * 4.5;
         }
       } else if (board[i] == 0) {
-        // مكافأة السيطرة على النقاط الفارغة المتصلة بأحجار الخصم
         int touchesOpp = 0;
         int touchesAi = 0;
         for (final n in near[i]) {
@@ -1356,15 +1706,12 @@ class _GamePageState extends State<GamePage>
   }
 
   double _evaluatePositionForPlacement(int candidateIndex) {
-    // يفترض أن board[candidateIndex] تم ضبطه على 2 مسبقاً
     double score = 0.0;
 
-    // 1. تكوين «ثبّت» فوري أثناء الرص (يفيد في أولوية الإزالة بعد الرص)
     if (hasMill(candidateIndex, 2)) {
       score += 48.0;
     }
 
-    // 2. منع الخصم من تكوين «ثبّت» في هذه النقطة
     board[candidateIndex] = 1;
     final oppMillHere = hasMill(candidateIndex, 1);
     board[candidateIndex] = 2;
@@ -1372,18 +1719,14 @@ class _GamePageState extends State<GamePage>
       score += 55.0;
     }
 
-    // 3. خطوط شبه مكتملة للكمبيوتر ومنع خطوط شبه مكتملة للخصم
     score += _countAlmostMillsFor(2) * 14.0;
     score -= _countAlmostMillsFor(1) * 16.0;
 
-    // 4. بناء «الدوار» مبكراً منذ مرحلة وضع الأحجار
     score += _evaluateRotatorPotential(2, includePlacementPrep: true);
     score -= _evaluateRotatorPotential(1, includePlacementPrep: true) * 0.75;
 
-    // 5. محاصرة وتضييق الخناق على أحجار الخصم مبكراً
     score += _evaluateEncirclement(2) * 0.85;
 
-    // 6. مرونة الحركة والاتصال للنقطة
     int freeNeighbors = 0;
     for (final n in near[candidateIndex]) {
       if (board[n] == 0) freeNeighbors++;
@@ -1394,15 +1737,12 @@ class _GamePageState extends State<GamePage>
   }
 
   double _evaluatePositionForMove(int from, int to) {
-    // يفترض أن الحركة من `from` إلى `to` قد طُبقت مؤقتاً على `board`
     double score = 0.0;
 
-    // 1. مكسب تكوين «ثبّت» مباشر
     if (hasMill(to, 2)) {
       score += 120.0;
     }
 
-    // 2. إغلاق أو تضييق حركة الخصم بشكل فوري
     final oppMoves = _totalAvailableMovesFor(1);
     if (oppMoves == 0) {
       score += 500.0;
@@ -1410,7 +1750,6 @@ class _GamePageState extends State<GamePage>
       score += 95.0;
     }
 
-    // 3. قاعدة الحجرين
     final oppStones = stoneCount(1);
     if (oppStones <= 2) {
       score += 600.0;
@@ -1418,14 +1757,11 @@ class _GamePageState extends State<GamePage>
       score += 35.0;
     }
 
-    // 4. تكتيك «الدوار» (الاستمرار في تكرار «ثبّت» أو بناء/حماية الدوار)
     score += _evaluateRotatorPotential(2, includePlacementPrep: true) * 1.25;
     score -= _evaluateRotatorPotential(1, includePlacementPrep: true) * 0.9;
 
-    // 5. محاصرة وتقفيل أحجار الخصم
     score += _evaluateEncirclement(2) * 1.3;
 
-    // 6. منع تهديدات «ثبّت» للخصم في نقلة واحدة
     int oppImmediateMillThreats = 0;
     for (int oi = 0; oi < 24; oi++) {
       if (board[oi] != 1) continue;
@@ -1440,7 +1776,6 @@ class _GamePageState extends State<GamePage>
     }
     score -= oppImmediateMillThreats * 65.0;
 
-    // 7. الحفاظ على عدد «ثبّت» مكتملة للكمبيوتر
     score += _countCompletedMillsFor(2) * 20.0;
 
     return score;
@@ -1453,6 +1788,7 @@ class _GamePageState extends State<GamePage>
   void _scheduleComputer() {
     aiTimer?.cancel();
     if (!widget.computerMode ||
+        isBluetoothMode ||
         turn != 2 ||
         winner != null ||
         paused ||
@@ -1518,7 +1854,6 @@ class _GamePageState extends State<GamePage>
         board[i] = 2;
         double s = _evaluatePositionForPlacement(i);
 
-        // نظر أعمق خطوة للخصم في المستوى الصعب لتقدير الرد
         double worstReply = 0.0;
         for (int j = 0; j < 24; j++) {
           if (board[j] != 0) continue;
@@ -1613,7 +1948,6 @@ class _GamePageState extends State<GamePage>
         board[move[1]] = 2;
         double s = _evaluatePositionForMove(move[0], move[1]);
 
-        // فحص أفضل رد للخصم بعد هذه النقلة (Minimax بعمق 2)
         double worstOppResponse = 0.0;
         for (int oi = 0; oi < 24; oi++) {
           if (board[oi] != 1) continue;
@@ -1623,7 +1957,9 @@ class _GamePageState extends State<GamePage>
             board[on] = 1;
             double oppVal = 0.0;
             if (hasMill(on, 1)) oppVal += 105.0;
-            oppVal += _evaluateRotatorPotential(1, includePlacementPrep: false) * 0.85;
+            oppVal +=
+                _evaluateRotatorPotential(1, includePlacementPrep: false) *
+                    0.85;
             if (oppVal > worstOppResponse) worstOppResponse = oppVal;
             board[oi] = 1;
             board[on] = 0;
@@ -1687,7 +2023,6 @@ class _GamePageState extends State<GamePage>
           rScore -= 25.0;
         }
 
-        // أولوية إزالة الحجر الذي يساهم في خطوط شبه مكتملة أو «دوار» للخصم
         for (final m in mills) {
           if (m.contains(idx)) {
             int own = 0;
@@ -1701,7 +2036,6 @@ class _GamePageState extends State<GamePage>
           }
         }
 
-        // تفضيل إزالة حجر يملك حرية حركة عالية لتقليل خيارات الخصم أو تقريب خسارته
         int freeAdj = 0;
         for (final n in near[idx]) {
           if (board[n] == 0) freeAdj++;
@@ -1798,7 +2132,7 @@ class _GamePageState extends State<GamePage>
     _scheduleComputer();
   }
 
-  void _removeStone(int index) {
+  void _removeStone(int index, {bool fromRemote = false}) {
     if (pendingRemoval == null) return;
     if (board[index] != 3 - pendingRemoval!) return;
     final remover = pendingRemoval!;
@@ -1809,6 +2143,10 @@ class _GamePageState extends State<GamePage>
       _saveHistory();
       _afterRemoval(remover);
     });
+
+    if (!fromRemote) {
+      _sendBluetoothAction({'t': 'remove', 'i': index});
+    }
 
     widget.playRemoveSound();
     widget.vibrate();
@@ -1853,7 +2191,7 @@ class _GamePageState extends State<GamePage>
     status = 'دور ${playerName(turn)}: اسحب حجرًا';
   }
 
-  void _placeStone(int index) {
+  void _placeStone(int index, {bool fromRemote = false}) {
     if (board[index] != 0) return;
     final currentPlayer = turn;
     setState(() {
@@ -1878,10 +2216,14 @@ class _GamePageState extends State<GamePage>
       _afterPlacement();
     });
 
+    if (!fromRemote) {
+      _sendBluetoothAction({'t': 'place', 'i': index});
+    }
+
     widget.vibrate();
   }
 
-  void _moveStone(int from, int to) {
+  void _moveStone(int from, int to, {bool fromRemote = false}) {
     if (board[from] != turn || board[to] != 0) return;
     if (!near[from].contains(to)) return;
     setState(() {
@@ -1903,12 +2245,17 @@ class _GamePageState extends State<GamePage>
       }
     });
 
+    if (!fromRemote) {
+      _sendBluetoothAction({'t': 'move', 'f': from, 'to': to});
+    }
+
     widget.vibrate();
   }
 
   void _tapNode(int index) {
     if (paused || winner != null || replayMode) return;
     if (widget.computerMode && turn == 2) return;
+    if (isBluetoothMode && !isMyTurnInBluetooth) return;
     if (pendingRemoval != null) {
       widget.vibrate();
       _removeStone(index);
@@ -1941,19 +2288,20 @@ class _GamePageState extends State<GamePage>
   void _dragMove(int from, int to) {
     if (paused || winner != null || replayMode) return;
     if (widget.computerMode && turn == 2) return;
+    if (isBluetoothMode && !isMyTurnInBluetooth) return;
     if (pendingRemoval != null || phase != 1) return;
     if (board[from] != turn || board[to] != 0) return;
     if (!near[from].contains(to)) return;
     _moveStone(from, to);
   }
 
-  void _restart() {
+  void _restart({bool fromRemote = false}) {
     aiTimer?.cancel();
     millTimer?.cancel();
     _flyController.stop();
     setState(() {
       _flyingStone = null;
-      starter = 3 - starter;
+      starter = isBluetoothMode ? 3 - starter : 3 - starter;
       nextStarter = starter;
       turn = starter;
 
@@ -1987,6 +2335,10 @@ class _GamePageState extends State<GamePage>
 
       status = 'مباراة جديدة. يبدأ ${playerName(turn)}.';
     });
+
+    if (!fromRemote) {
+      _sendBluetoothAction({'t': 'restart'});
+    }
 
     _scheduleComputer();
   }
@@ -2074,7 +2426,7 @@ class _GamePageState extends State<GamePage>
   }
 
   void _pause() {
-    if (winner != null || replayMode) return;
+    if (winner != null || replayMode || isBluetoothMode) return;
     setState(() {
       paused = !paused;
       status = paused ? 'اللعبة متوقفة مؤقتًا' : 'تم استئناف اللعب';
@@ -2119,6 +2471,8 @@ class _GamePageState extends State<GamePage>
     clock?.cancel();
     aiTimer?.cancel();
     millTimer?.cancel();
+    _btSub?.cancel();
+    widget.btConnection?.dispose();
     _flyController.dispose();
     super.dispose();
   }
@@ -2137,19 +2491,24 @@ class _GamePageState extends State<GamePage>
         foregroundColor: isDarkBg ? Colors.white : Colors.black87,
         centerTitle: true,
         title: Text(
-          widget.computerMode ? 'الكمبيوتر' : 'ثبّت • BAHMAD THABET',
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          isBluetoothMode
+              ? 'بلوتوث • ${widget.btPeerName ?? 'صديقك'} (${playerName(localBtPlayer)})'
+              : widget.computerMode
+                  ? 'الكمبيوتر'
+                  : 'ثبّت • BAHMAD THABET',
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
         ),
         actions: [
-          IconButton(
-            tooltip: 'إيقاف مؤقت',
-            icon: Icon(paused ? Icons.play_arrow : Icons.pause),
-            onPressed: _pause,
-          ),
+          if (!isBluetoothMode)
+            IconButton(
+              tooltip: 'إيقاف مؤقت',
+              icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+              onPressed: _pause,
+            ),
           IconButton(
             tooltip: 'مباراة جديدة',
             icon: const Icon(Icons.refresh),
-            onPressed: _restart,
+            onPressed: () => _restart(),
           ),
         ],
       ),
@@ -2331,7 +2690,11 @@ class _GamePageState extends State<GamePage>
                             _hint,
                           ),
                         _actionButton('إعادة العرض', Icons.replay, _replay),
-                        _actionButton('مباراة جديدة', Icons.refresh, _restart),
+                        _actionButton(
+                          'مباراة جديدة',
+                          Icons.refresh,
+                          () => _restart(),
+                        ),
                         _actionButton(
                           'الرئيسية',
                           Icons.home,
@@ -2506,7 +2869,9 @@ class _GamePageState extends State<GamePage>
         phase == 1 &&
         pendingRemoval == null;
 
-    final canRemovable = pendingRemoval != null && value == 3 - pendingRemoval!;
+    final canRemovable = pendingRemoval != null &&
+        value == 3 - pendingRemoval! &&
+        (!isBluetoothMode || isMyTurnInBluetooth);
 
     final canDrag = !paused &&
         !replayMode &&
@@ -2514,7 +2879,8 @@ class _GamePageState extends State<GamePage>
         pendingRemoval == null &&
         phase == 1 &&
         value == turn &&
-        !(widget.computerMode && turn == 2);
+        !(widget.computerMode && turn == 2) &&
+        (!isBluetoothMode || isMyTurnInBluetooth);
 
     final stoneSize = size * .082;
 
@@ -2647,7 +3013,8 @@ class _GamePageState extends State<GamePage>
               board[from] == turn &&
               board[i] == 0 &&
               near[from].contains(i) &&
-              !(widget.computerMode && turn == 2);
+              !(widget.computerMode && turn == 2) &&
+              (!isBluetoothMode || isMyTurnInBluetooth);
         },
         onAcceptWithDetails: (details) {
           _dragMove(details.data, i);

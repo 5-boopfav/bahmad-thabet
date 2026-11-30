@@ -1,6 +1,4 @@
-import 'dart:async';
 import 'dart:math';
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,61 +7,27 @@ void main() {
   runApp(const ThabetApp());
 }
 
-class SoundEffects {
-  static final AudioPlayer _player = AudioPlayer();
+enum AppThemePreset { wood, emerald, obsidian }
 
-  static Future<void> play(String fileName, {required bool enabled}) async {
-    if (!enabled) return;
-    try {
-      await _player.stop();
-      await _player.play(AssetSource('sounds/$fileName'));
-    } catch (_) {}
-  }
-}
+enum AiDifficulty { medium, hard, extreme }
 
-enum BoardTheme { wood, emerald, obsidian }
-
-enum AiLevel { easy, medium, hard }
-
-enum GameMode { vsAi, twoPlayers }
-
-enum GamePhase { placing, moving, gameOver }
+enum GamePhase { placing, moving, flying, gameOver }
 
 enum TurnStage { selectOrPlace, removePiece }
 
-class MoveRecord {
-  final List<int?> boardBefore;
-  final int player;
-  final int? from;
-  final int to;
-  final int? removedIndex;
-  final String description;
-
-  MoveRecord({
-    required this.boardBefore,
-    required this.player,
-    required this.from,
-    required this.to,
-    required this.removedIndex,
-    required this.description,
-  });
-}
-
 class GameSnapshot {
-  final List<int?> board; // null = empty, 1 = white (أبيض), 2 = black (أسود)
-  int currentPlayer;
-  GamePhase phase;
-  TurnStage stage;
-  int p1RemainingToPlace;
-  int p2RemainingToPlace;
-  int p1PiecesOnBoard;
-  int p2PiecesOnBoard;
-  int? selectedIndex;
-  String statusText;
-  int? winner;
-  String winReason;
-  bool showThabetBadge;
-  Set<int> highlightNodes;
+  final List<int?> board;
+  final int currentPlayer; // 1 = Player (بحمد), 2 = AI (الكمبيوتر)
+  final GamePhase phase;
+  final TurnStage stage;
+  final int p1RemainingToPlace;
+  final int p2RemainingToPlace;
+  final int p1PiecesOnBoard;
+  final int p2PiecesOnBoard;
+  final int? selectedIndex;
+  final String statusText;
+  final int? winner;
+  final Set<int> aiHighlightNodes;
 
   GameSnapshot({
     required this.board,
@@ -77,10 +41,8 @@ class GameSnapshot {
     required this.selectedIndex,
     required this.statusText,
     required this.winner,
-    this.winReason = '',
-    this.showThabetBadge = false,
-    Set<int>? highlightNodes,
-  }) : highlightNodes = highlightNodes ?? <int>{};
+    required this.aiHighlightNodes,
+  });
 
   GameSnapshot clone() => GameSnapshot(
         board: List<int?>.from(board),
@@ -94,9 +56,7 @@ class GameSnapshot {
         selectedIndex: selectedIndex,
         statusText: statusText,
         winner: winner,
-        winReason: winReason,
-        showThabetBadge: showThabetBadge,
-        highlightNodes: Set<int>.from(highlightNodes),
+        aiHighlightNodes: Set<int>.from(aiHighlightNodes),
       );
 }
 
@@ -109,34 +69,96 @@ class ThabetApp extends StatefulWidget {
 
 class _ThabetAppState extends State<ThabetApp> {
   bool _soundEnabled = true;
-  bool _hintsEnabled = true;
-  BoardTheme _boardTheme = BoardTheme.wood;
-  AiLevel _aiLevel = AiLevel.medium;
+  AppThemePreset _themePreset = AppThemePreset.wood;
+  AiDifficulty _difficulty = AiDifficulty.extreme;
+
+  int _totalGames = 0;
+  int _wins = 0;
+  int _losses = 0;
+  int _draws = 0;
 
   @override
   void initState() {
     super.initState();
-    _loadPrefs();
+    _loadSavedData();
   }
 
-  Future<void> _loadPrefs() async {
+  Future<void> _loadSavedData() async {
     final prefs = await SharedPreferences.getInstance();
     setState(() {
       _soundEnabled = prefs.getBool('sound_enabled') ?? true;
-      _hintsEnabled = prefs.getBool('hints_enabled') ?? true;
-      final tIdx = prefs.getInt('board_theme') ?? BoardTheme.wood.index;
-      _boardTheme = BoardTheme.values[tIdx.clamp(0, BoardTheme.values.length - 1)];
-      final lIdx = prefs.getInt('ai_level') ?? AiLevel.medium.index;
-      _aiLevel = AiLevel.values[lIdx.clamp(0, AiLevel.values.length - 1)];
+      final themeIdx = prefs.getInt('theme_preset') ?? AppThemePreset.wood.index;
+      _themePreset = AppThemePreset.values[themeIdx.clamp(0, AppThemePreset.values.length - 1)];
+      final diffIdx = prefs.getInt('ai_difficulty') ?? AiDifficulty.extreme.index;
+      _difficulty = AiDifficulty.values[diffIdx.clamp(0, AiDifficulty.values.length - 1)];
+
+      _totalGames = prefs.getInt('stat_total') ?? 0;
+      _wins = prefs.getInt('stat_wins') ?? 0;
+      _losses = prefs.getInt('stat_losses') ?? 0;
+      _draws = prefs.getInt('stat_draws') ?? 0;
     });
   }
 
-  Future<void> _savePrefs() async {
+  Future<void> _saveSettings() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('sound_enabled', _soundEnabled);
-    await prefs.setBool('hints_enabled', _hintsEnabled);
-    await prefs.setInt('board_theme', _boardTheme.index);
-    await prefs.setInt('ai_level', _aiLevel.index);
+    await prefs.setInt('theme_preset', _themePreset.index);
+    await prefs.setInt('ai_difficulty', _difficulty.index);
+  }
+
+  Future<void> _recordMatchResult(int? winner) async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _totalGames += 1;
+      if (winner == 1) {
+        _wins += 1;
+      } else if (winner == 2) {
+        _losses += 1;
+      } else {
+        _draws += 1;
+      }
+    });
+    await prefs.setInt('stat_total', _totalGames);
+    await prefs.setInt('stat_wins', _wins);
+    await prefs.setInt('stat_losses', _losses);
+    await prefs.setInt('stat_draws', _draws);
+  }
+
+  Future<void> _resetStats() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _totalGames = 0;
+      _wins = 0;
+      _losses = 0;
+      _draws = 0;
+    });
+    await prefs.setInt('stat_total', 0);
+    await prefs.setInt('stat_wins', 0);
+    await prefs.setInt('stat_losses', 0);
+    await prefs.setInt('stat_draws', 0);
+  }
+
+  ThemeData _buildTheme() {
+    switch (_themePreset) {
+      case AppThemePreset.emerald:
+        return ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0F6B4E), brightness: Brightness.dark),
+          scaffoldBackgroundColor: const Color(0xFF091E18),
+        );
+      case AppThemePreset.obsidian:
+        return ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFD4AF37), brightness: Brightness.dark),
+          scaffoldBackgroundColor: const Color(0xFF101114),
+        );
+      case AppThemePreset.wood:
+        return ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFB4692B), brightness: Brightness.dark),
+          scaffoldBackgroundColor: const Color(0xFF1D130C),
+        );
+    }
   }
 
   @override
@@ -144,417 +166,80 @@ class _ThabetAppState extends State<ThabetApp> {
     return MaterialApp(
       title: 'ثبت',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF141414),
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFD9A05B),
-          brightness: Brightness.dark,
-        ),
-      ),
+      theme: _buildTheme(),
       home: Directionality(
         textDirection: TextDirection.rtl,
-        child: MainMenuScreen(
+        child: ThabetHomeScreen(
+          brandTitle: 'BAHMAD THABET',
+          aiName: 'الكمبيوتر',
           soundEnabled: _soundEnabled,
-          hintsEnabled: _hintsEnabled,
-          boardTheme: _boardTheme,
-          aiLevel: _aiLevel,
-          onToggleSound: (v) {
-            setState(() => _soundEnabled = v);
-            _savePrefs();
+          themePreset: _themePreset,
+          difficulty: _difficulty,
+          totalGames: _totalGames,
+          wins: _wins,
+          losses: _losses,
+          draws: _draws,
+          onToggleSound: (val) {
+            setState(() => _soundEnabled = val);
+            _saveSettings();
           },
-          onToggleHints: (v) {
-            setState(() => _hintsEnabled = v);
-            _savePrefs();
+          onChangeTheme: (preset) {
+            setState(() => _themePreset = preset);
+            _saveSettings();
           },
-          onChangeTheme: (t) {
-            setState(() => _boardTheme = t);
-            _savePrefs();
+          onChangeDifficulty: (diff) {
+            setState(() => _difficulty = diff);
+            _saveSettings();
           },
-          onChangeAiLevel: (l) {
-            setState(() => _aiLevel = l);
-            _savePrefs();
-          },
+          onMatchFinished: _recordMatchResult,
+          onResetStats: _resetStats,
         ),
       ),
     );
   }
 }
 
-class MainMenuScreen extends StatelessWidget {
+class ThabetHomeScreen extends StatefulWidget {
+  final String brandTitle;
+  final String aiName;
   final bool soundEnabled;
-  final bool hintsEnabled;
-  final BoardTheme boardTheme;
-  final AiLevel aiLevel;
+  final AppThemePreset themePreset;
+  final AiDifficulty difficulty;
+  final int totalGames;
+  final int wins;
+  final int losses;
+  final int draws;
   final ValueChanged<bool> onToggleSound;
-  final ValueChanged<bool> onToggleHints;
-  final ValueChanged<BoardTheme> onChangeTheme;
-  final ValueChanged<AiLevel> onChangeAiLevel;
+  final ValueChanged<AppThemePreset> onChangeTheme;
+  final ValueChanged<AiDifficulty> onChangeDifficulty;
+  final ValueChanged<int?> onMatchFinished;
+  final VoidCallback onResetStats;
 
-  const MainMenuScreen({
+  const ThabetHomeScreen({
     super.key,
+    required this.brandTitle,
+    required this.aiName,
     required this.soundEnabled,
-    required this.hintsEnabled,
-    required this.boardTheme,
-    required this.aiLevel,
+    required this.themePreset,
+    required this.difficulty,
+    required this.totalGames,
+    required this.wins,
+    required this.losses,
+    required this.draws,
     required this.onToggleSound,
-    required this.onToggleHints,
     required this.onChangeTheme,
-    required this.onChangeAiLevel,
-  });
-
-  void _openAiLevelSheet(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1D1B18),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-              'اختر مستوى الكمبيوتر',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 16),
-            _levelOption(
-              ctx,
-              title: 'سهل',
-              subtitle: 'مناسب للمبتدئين',
-              level: AiLevel.easy,
-            ),
-            const SizedBox(height: 10),
-            _levelOption(
-              ctx,
-              title: 'متوسط',
-              subtitle: 'تحدٍ متوازن',
-              level: AiLevel.medium,
-            ),
-            const SizedBox(height: 10),
-            _levelOption(
-              ctx,
-              title: 'صعب',
-              subtitle: 'خصم أكثر ذكاءً',
-              level: AiLevel.hard,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _levelOption(
-    BuildContext ctx, {
-    required String title,
-    required String subtitle,
-    required AiLevel level,
-  }) {
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton(
-        style: OutlinedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-          backgroundColor: const Color(0xFF28241F),
-          side: const BorderSide(color: Color(0xFF3E372E)),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-        onPressed: () {
-          onChangeAiLevel(level);
-          Navigator.pop(ctx);
-          Navigator.push(
-            ctx,
-            MaterialPageRoute(
-              builder: (_) => Directionality(
-                textDirection: TextDirection.rtl,
-                child: GameBoardScreen(
-                  mode: GameMode.vsAi,
-                  aiLevel: level,
-                  boardTheme: boardTheme,
-                  soundEnabled: soundEnabled,
-                  hintsEnabled: hintsEnabled,
-                ),
-              ),
-            ),
-          );
-        },
-        child: Row(
-          children: [
-            const Text('🤖', style: TextStyle(fontSize: 26)),
-            const SizedBox(width: 14),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white)),
-                Text(subtitle, style: const TextStyle(fontSize: 13, color: Colors.white70)),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _openRulesDialog(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1C19),
-        title: const Text('قوانين اللعبة'),
-        content: const SingleChildScrollView(
-          child: Text(
-            '• يضع كل لاعب 9 حجارة بالتناوب على نقاط التقاطع الفارغة.\n'
-            '• عند صف 3 حجارة من نفس اللون على خط مستقيم يتحقق «ثبت» وتتم إزالة حجر للخصم غير محمي بصف مكتمل.\n'
-            '• بعد اكتمال وضع الحجارة، يتم تحريك الحجر إلى نقطة مجاورة فارغة متصلة بالخط.\n'
-            '• يفوز اللاعب إذا قلت حجارة الخصم عن 3 أو لم يعد لديه حركة متاحة.',
-            style: TextStyle(fontSize: 14.5, height: 1.6),
-          ),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('حسناً'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _openThemeSheet(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1D1B18),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('مظهر الطاولة', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
-            const SizedBox(height: 16),
-            _themeTile(ctx, 'خشبي كلاسيكي', BoardTheme.wood, const Color(0xFFD69E5E)),
-            _themeTile(ctx, 'زمردي فاخر', BoardTheme.emerald, const Color(0xFF2E8B6B)),
-            _themeTile(ctx, 'ليلي داكن', BoardTheme.obsidian, const Color(0xFF3A3D45)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _themeTile(BuildContext ctx, String label, BoardTheme t, Color swatch) {
-    final selected = boardTheme == t;
-    return ListTile(
-      leading: CircleAvatar(backgroundColor: swatch, radius: 14),
-      title: Text(label),
-      trailing: selected ? const Icon(Icons.check_circle, color: Color(0xFFD9A05B)) : null,
-      onTap: () {
-        onChangeTheme(t);
-        Navigator.pop(ctx);
-      },
-    );
-  }
-
-  void _openSettingsSheet(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1D1B18),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (_) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('الإعدادات', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            SwitchListTile(
-              title: const Text('الأصوات والمؤثرات'),
-              value: soundEnabled,
-              onChanged: onToggleSound,
-            ),
-            SwitchListTile(
-              title: const Text('إظهار التلميحات'),
-              value: hintsEnabled,
-              onChanged: onToggleHints,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF141414),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
-          child: Column(
-            children: [
-              const Spacer(),
-              Container(
-                width: 96,
-                height: 96,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFD89E5A),
-                  borderRadius: BorderRadius.circular(24),
-                  boxShadow: const [
-                    BoxShadow(color: Colors.black54, blurRadius: 12, offset: Offset(0, 5)),
-                  ],
-                ),
-                child: const Center(
-                  child: Text(
-                    '#',
-                    style: TextStyle(
-                      fontSize: 54,
-                      fontWeight: FontWeight.w300,
-                      color: Color(0xFF2B1A0B),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                'ثبت',
-                style: TextStyle(fontSize: 40, fontWeight: FontWeight.bold, color: Color(0xFFE5B373)),
-              ),
-              const SizedBox(height: 4),
-              const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text('بحمـد', style: TextStyle(fontSize: 17, color: Colors.white70)),
-                  SizedBox(width: 6),
-                  Text('👑', style: TextStyle(fontSize: 17)),
-                ],
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'لعبة الذكاء والتحدي',
-                style: TextStyle(fontSize: 14.5, color: Colors.white54),
-              ),
-              const SizedBox(height: 28),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFD89E5A),
-                    foregroundColor: const Color(0xFF1B1208),
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  ),
-                  onPressed: () => _openAiLevelSheet(context),
-                  icon: const Icon(Icons.smart_toy),
-                  label: const Text('العب ضد الكمبيوتر', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                ),
-              ),
-              const SizedBox(height: 12),
-              _menuSecondaryButton(
-                context,
-                icon: Icons.group,
-                label: 'لاعبان على نفس الجهاز',
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => Directionality(
-                      textDirection: TextDirection.rtl,
-                      child: GameBoardScreen(
-                        mode: GameMode.twoPlayers,
-                        aiLevel: aiLevel,
-                        boardTheme: boardTheme,
-                        soundEnabled: soundEnabled,
-                        hintsEnabled: hintsEnabled,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              _menuSecondaryButton(
-                context,
-                icon: Icons.menu_book,
-                label: 'قواعد اللعبة',
-                onTap: () => _openRulesDialog(context),
-              ),
-              const SizedBox(height: 12),
-              _menuSecondaryButton(
-                context,
-                icon: Icons.palette,
-                label: 'مظهر الطاولة',
-                onTap: () => _openThemeSheet(context),
-              ),
-              const SizedBox(height: 12),
-              _menuSecondaryButton(
-                context,
-                icon: Icons.settings,
-                label: 'الإعدادات',
-                onTap: () => _openSettingsSheet(context),
-              ),
-              const Spacer(),
-              const Text(
-                'BAHMAD • 2026',
-                style: TextStyle(fontSize: 12, letterSpacing: 1.5, color: Colors.white38),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _menuSecondaryButton(
-    BuildContext context, {
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        style: OutlinedButton.styleFrom(
-          backgroundColor: const Color(0xFF1F1F1F),
-          foregroundColor: Colors.white,
-          side: const BorderSide(color: Color(0xFF333333)),
-          padding: const EdgeInsets.symmetric(vertical: 15),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-        onPressed: onTap,
-        icon: Icon(icon, size: 20, color: const Color(0xFFD89E5A)),
-        label: Text(label, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600)),
-      ),
-    );
-  }
-}
-
-class GameBoardScreen extends StatefulWidget {
-  final GameMode mode;
-  final AiLevel aiLevel;
-  final BoardTheme boardTheme;
-  final bool soundEnabled;
-  final bool hintsEnabled;
-
-  const GameBoardScreen({
-    super.key,
-    required this.mode,
-    required this.aiLevel,
-    required this.boardTheme,
-    required this.soundEnabled,
-    required this.hintsEnabled,
+    required this.onChangeDifficulty,
+    required this.onMatchFinished,
+    required this.onResetStats,
   });
 
   @override
-  State<GameBoardScreen> createState() => _GameBoardScreenState();
+  State<ThabetHomeScreen> createState() => _ThabetHomeScreenState();
 }
 
-class _GameBoardScreenState extends State<GameBoardScreen> {
-  static const List<List<int>> thabetLines = [
+class _ThabetHomeScreenState extends State<ThabetHomeScreen> {
+  // 24 positions on a standard 3 concentric squares board (0..23)
+  static const List<List<int>> mills = [
     [0, 1, 2], [3, 4, 5], [6, 7, 8],
     [9, 10, 11], [12, 13, 14], [15, 16, 17],
     [18, 19, 20], [21, 22, 23],
@@ -574,60 +259,41 @@ class _GameBoardScreenState extends State<GameBoardScreen> {
     21: [9, 22], 22: [16, 19, 21, 23], 23: [14, 22],
   };
 
+  // Normalized coordinates (0.0 to 1.0) for each of the 24 nodes
   static const List<Offset> nodeCoords = [
-    Offset(0.09, 0.09), Offset(0.50, 0.09), Offset(0.91, 0.09),
-    Offset(0.23, 0.23), Offset(0.50, 0.23), Offset(0.77, 0.23),
+    // Outer square
+    Offset(0.08, 0.08), Offset(0.50, 0.08), Offset(0.92, 0.08),
+    // Middle square
+    Offset(0.22, 0.22), Offset(0.50, 0.22), Offset(0.78, 0.22),
+    // Inner square
     Offset(0.36, 0.36), Offset(0.50, 0.36), Offset(0.64, 0.36),
-    Offset(0.09, 0.50), Offset(0.23, 0.50), Offset(0.36, 0.50),
-    Offset(0.64, 0.50), Offset(0.77, 0.50), Offset(0.91, 0.50),
+    // Left & Right middle connectors
+    Offset(0.08, 0.50), Offset(0.22, 0.50), Offset(0.36, 0.50),
+    Offset(0.64, 0.50), Offset(0.78, 0.50), Offset(0.92, 0.50),
+    // Bottom inner, middle, outer
     Offset(0.36, 0.64), Offset(0.50, 0.64), Offset(0.64, 0.64),
-    Offset(0.23, 0.77), Offset(0.50, 0.77), Offset(0.77, 0.77),
-    Offset(0.09, 0.91), Offset(0.50, 0.91), Offset(0.91, 0.91),
+    Offset(0.22, 0.78), Offset(0.50, 0.78), Offset(0.78, 0.78),
+    Offset(0.08, 0.92), Offset(0.50, 0.92), Offset(0.92, 0.92),
   ];
 
   late GameSnapshot _state;
-  final List<MoveRecord> _moves = [];
-  bool _isPaused = false;
+  final List<GameSnapshot> _history = [];
+  bool _vsAi = true;
   bool _aiThinking = false;
-  int _elapsedSeconds = 0;
-  Timer? _clockTimer;
+  bool _resultRecorded = false;
   final Random _rng = Random();
 
   @override
   void initState() {
     super.initState();
-    _newMatch();
-    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!_isPaused && _state.phase != GamePhase.gameOver && mounted) {
-        setState(() => _elapsedSeconds += 1);
-      }
-    });
+    _startNewGame(triggerAiIfNeeded: false);
   }
 
-  @override
-  void dispose() {
-    _clockTimer?.cancel();
-    super.dispose();
-  }
-
-  String _formatClock(int sec) {
-    final m = (sec ~/ 60).toString();
-    final s = (sec % 60).toString().padLeft(2, '0');
-    return '$m : $s';
-  }
-
-  String _formatElapsed(int sec) {
-    final m = (sec ~/ 60).toString().padLeft(2, '0');
-    final s = (sec % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
-  void _newMatch() {
+  void _startNewGame({bool triggerAiIfNeeded = true}) {
     setState(() {
-      _moves.clear();
-      _isPaused = false;
+      _history.clear();
       _aiThinking = false;
-      _elapsedSeconds = 0;
+      _resultRecorded = false;
       _state = GameSnapshot(
         board: List<int?>.filled(24, null),
         currentPlayer: 1,
@@ -638,729 +304,749 @@ class _GameBoardScreenState extends State<GameBoardScreen> {
         p1PiecesOnBoard: 0,
         p2PiecesOnBoard: 0,
         selectedIndex: null,
-        statusText: 'دور الأبيض: ضع حجراً',
+        statusText: 'دورك: ضع قطعة على اللوحة',
         winner: null,
-        winReason: '',
-        showThabetBadge: false,
-        highlightNodes: {},
+        aiHighlightNodes: {},
       );
     });
+    if (triggerAiIfNeeded && _vsAi && _state.currentPlayer == 2) {
+      _runAiTurn();
+    }
   }
 
-  bool _formsThabet(List<int?> board, int pos, int player) {
-    for (final line in thabetLines) {
-      if (line.contains(pos) && line.every((idx) => board[idx] == player)) {
+  bool _formsMill(List<int?> board, int pos, int player) {
+    for (final m in mills) {
+      if (m.contains(pos) && m.every((idx) => board[idx] == player)) {
         return true;
       }
     }
     return false;
   }
 
-  bool _isProtected(List<int?> board, int pos, int player) => _formsThabet(board, pos, player);
+  bool _isPartOfAnyMill(List<int?> board, int pos, int player) {
+    return _formsMill(board, pos, player);
+  }
 
-  bool _allProtected(List<int?> board, int opponent) {
+  bool _allOpponentInMills(List<int?> board, int opponent) {
     for (int i = 0; i < 24; i++) {
-      if (board[i] == opponent && !_isProtected(board, i, opponent)) {
+      if (board[i] == opponent && !_isPartOfAnyMill(board, i, opponent)) {
         return false;
       }
     }
     return true;
   }
 
-  bool _hasLegalMove(List<int?> board, int player, int remainingToPlace) {
-    if (remainingToPlace > 0) return board.any((c) => c == null);
+  bool _hasAnyLegalMove(List<int?> board, int player, GamePhase phase, int remainingToPlace) {
+    if (remainingToPlace > 0) {
+      return board.any((cell) => cell == null);
+    }
+    int count = board.where((c) => c == player).length;
+    bool canFly = count <= 3;
     for (int i = 0; i < 24; i++) {
       if (board[i] == player) {
-        for (final n in adjacent[i]!) {
-          if (board[n] == null) return true;
+        if (canFly) {
+          if (board.any((c) => c == null)) return true;
+        } else {
+          for (final n in adjacent[i]!) {
+            if (board[n] == null) return true;
+          }
         }
       }
     }
     return false;
   }
 
-  void _syncCountsAndWin(GameSnapshot s) {
-    s.p1PiecesOnBoard = s.board.where((c) => c == 1).length;
-    s.p2PiecesOnBoard = s.board.where((c) => c == 2).length;
+  void _syncCountsAndPhase(GameSnapshot snap) {
+    snap.p1PiecesOnBoard = snap.board.where((c) => c == 1).length;
+    snap.p2PiecesOnBoard = snap.board.where((c) => c == 2).length;
 
-    if (s.winner != null) {
-      s.phase = GamePhase.gameOver;
+    if (snap.winner != null) {
+      snap.phase = GamePhase.gameOver;
       return;
     }
 
-    if (s.p1RemainingToPlace > 0 || s.p2RemainingToPlace > 0) {
-      s.phase = GamePhase.placing;
+    if (snap.p1RemainingToPlace > 0 || snap.p2RemainingToPlace > 0) {
+      snap.phase = GamePhase.placing;
       return;
     }
 
-    if (s.p1PiecesOnBoard < 3) {
-      s.winner = 2;
-      s.phase = GamePhase.gameOver;
-      s.winReason = 'اللاعب الأول يمتلك أقل من 3 حجارة';
-      s.statusText = 'فاز الأسود • ${s.winReason}';
+    if (snap.p1PiecesOnBoard < 3) {
+      snap.winner = 2;
+      snap.phase = GamePhase.gameOver;
+      snap.statusText = 'فاز ${widget.aiName}🤖 (بحمد)!';
       return;
     }
-    if (s.p2PiecesOnBoard < 3) {
-      s.winner = 1;
-      s.phase = GamePhase.gameOver;
-      s.winReason = 'اللاعب الثاني يمتلك أقل من 3 حجارة';
-      s.statusText = 'فاز الأبيض • ${s.winReason}';
+    if (snap.p2PiecesOnBoard < 3) {
+      snap.winner = 1;
+      snap.phase = GamePhase.gameOver;
+      snap.statusText = 'مبروك! فزت بالجولة 👑';
       return;
     }
 
-    s.phase = GamePhase.moving;
-    final rem = s.currentPlayer == 1 ? s.p1RemainingToPlace : s.p2RemainingToPlace;
-    if (!_hasLegalMove(s.board, s.currentPlayer, rem)) {
-      s.winner = s.currentPlayer == 1 ? 2 : 1;
-      s.phase = GamePhase.gameOver;
-      s.winReason = s.currentPlayer == 1 ? 'اللاعب الأول لا يملك حركة متاحة' : 'اللاعب الثاني لا يملك حركة متاحة';
-      s.statusText = s.winner == 1 ? 'فاز الأبيض • ${s.winReason}' : 'فاز الأسود • ${s.winReason}';
+    snap.phase = (snap.currentPlayer == 1 ? snap.p1PiecesOnBoard : snap.p2PiecesOnBoard) <= 3
+        ? GamePhase.flying
+        : GamePhase.moving;
+
+    int rem = snap.currentPlayer == 1 ? snap.p1RemainingToPlace : snap.p2RemainingToPlace;
+    if (!_hasAnyLegalMove(snap.board, snap.currentPlayer, snap.phase, rem)) {
+      snap.winner = snap.currentPlayer == 1 ? 2 : 1;
+      snap.phase = GamePhase.gameOver;
+      snap.statusText = snap.winner == 1 ? 'مبروك! فزت بالجولة 👑' : 'فاز ${widget.aiName}🤖 (بحمد)!';
     }
   }
 
-  String _turnText(int player, GamePhase phase) {
-    final colorName = player == 1 ? 'الأبيض' : 'الأسود';
-    final act = phase == GamePhase.placing ? 'ضع حجراً' : 'حرّك حجراً';
-    return 'دور $colorName: $act';
+  void _checkGameOverNotification(GameSnapshot snap) {
+    if (snap.phase == GamePhase.gameOver && !_resultRecorded) {
+      _resultRecorded = true;
+      widget.onMatchFinished(snap.winner);
+    }
   }
 
-  void _onNodeTap(int idx) {
-    if (_isPaused || _aiThinking || _state.phase == GamePhase.gameOver) return;
-    if (widget.mode == GameMode.vsAi && _state.currentPlayer == 2) return;
+  void _onNodeTap(int index) {
+    if (_aiThinking || _state.phase == GamePhase.gameOver) return;
+    if (_vsAi && _state.currentPlayer == 2) return;
 
     final next = _state.clone();
     final player = next.currentPlayer;
     final opponent = player == 1 ? 2 : 1;
 
     if (next.stage == TurnStage.removePiece) {
-      if (next.board[idx] != opponent) {
-        setState(() => _state.statusText = player == 1 ? 'الأبيض يجب أن يزيل حجراً من الخصم' : 'الأسود يجب أن يزيل حجراً من الخصم');
+      if (next.board[index] != opponent) {
+        setState(() => next.statusText = 'اختر قطعة للخصم لإزالتها');
         return;
       }
-      if (!_allProtected(next.board, opponent) && _isProtected(next.board, idx, opponent)) {
-        setState(() => _state.statusText = 'لا يمكن إزالة حجر محمي بـ «ثبت»');
+      if (!_allOpponentInMills(next.board, opponent) && _isPartOfAnyMill(next.board, index, opponent)) {
+        setState(() => next.statusText = 'لا يمكن إزالة قطعة داخل طاحونة مكتملة');
         return;
       }
-
-      final boardBefore = List<int?>.from(_state.board);
-      next.board[idx] = null;
+      _history.add(_state.clone());
+      next.board[index] = null;
       next.stage = TurnStage.selectOrPlace;
       next.selectedIndex = null;
-      next.showThabetBadge = false;
-      next.highlightNodes = {idx};
       next.currentPlayer = opponent;
-      _syncCountsAndWin(next);
+      _syncCountsAndPhase(next);
       if (next.phase != GamePhase.gameOver) {
-        next.statusText = _turnText(next.currentPlayer, next.phase);
+        next.statusText = next.currentPlayer == 2
+            ? 'يفكر ${widget.aiName}🤖 (بحمد)...'
+            : 'دورك الآن';
       }
-
-      _moves.add(MoveRecord(
-        boardBefore: boardBefore,
-        player: player,
-        from: null,
-        to: idx,
-        removedIndex: idx,
-        description: '${player == 1 ? "الأبيض" : "الأسود"} أزال حجراً',
-      ));
-
-      SoundEffects.play('remove.wav', enabled: widget.soundEnabled);
       setState(() => _state = next);
-      if (widget.mode == GameMode.vsAi && _state.phase != GamePhase.gameOver && _state.currentPlayer == 2) {
+      _checkGameOverNotification(_state);
+      if (_vsAi && _state.phase != GamePhase.gameOver && _state.currentPlayer == 2) {
         _runAiTurn();
       }
       return;
     }
 
+    // Placing phase
     if (next.phase == GamePhase.placing) {
-      if (next.board[idx] != null) return;
-      final boardBefore = List<int?>.from(_state.board);
-      next.board[idx] = player;
+      if (next.board[index] != null) return;
+      _history.add(_state.clone());
+      next.board[index] = player;
       if (player == 1) {
         next.p1RemainingToPlace -= 1;
       } else {
         next.p2RemainingToPlace -= 1;
       }
-      next.highlightNodes = {idx};
-      _syncCountsAndWin(next);
+      _syncCountsAndPhase(next);
 
-      if (_formsThabet(next.board, idx, player)) {
+      if (_formsMill(next.board, index, player)) {
         next.stage = TurnStage.removePiece;
-        next.showThabetBadge = true;
-        next.statusText = player == 1 ? 'الأبيض يجب أن يزيل حجراً من الخصم' : 'الأسود يجب أن يزيل حجراً من الخصم';
-        SoundEffects.play('mill.wav', enabled: widget.soundEnabled);
+        next.statusText = 'طاحونة! اختر قطعة للخصم لإزالتها';
         setState(() => _state = next);
       } else {
-        next.showThabetBadge = false;
         next.currentPlayer = opponent;
-        _syncCountsAndWin(next);
+        _syncCountsAndPhase(next);
         if (next.phase != GamePhase.gameOver) {
-          next.statusText = _turnText(next.currentPlayer, next.phase);
+          next.statusText = next.currentPlayer == 2
+              ? 'يفكر ${widget.aiName}🤖 (بحمد)...'
+              : 'دورك: ضع أو حرّك قطعة';
         }
-        _moves.add(MoveRecord(
-          boardBefore: boardBefore,
-          player: player,
-          from: null,
-          to: idx,
-          removedIndex: null,
-          description: '${player == 1 ? "الأبيض" : "الأسود"} وضع حجراً',
-        ));
-        SoundEffects.play('place.wav', enabled: widget.soundEnabled);
         setState(() => _state = next);
-        if (widget.mode == GameMode.vsAi && _state.phase != GamePhase.gameOver && _state.currentPlayer == 2) {
+        _checkGameOverNotification(_state);
+        if (_vsAi && _state.phase != GamePhase.gameOver && _state.currentPlayer == 2) {
           _runAiTurn();
         }
       }
       return;
     }
 
-    if (next.board[idx] == player) {
+    // Moving or Flying phase
+    if (next.board[index] == player) {
       setState(() {
-        _state.selectedIndex = idx;
-        _state.statusText = 'تم تحديد الحجر — اختر نقطة مجاورة فارغة';
+        _state.selectedIndex = index;
+        _state.statusText = 'تم تحديد القطعة، اختر نقطة فارغة';
       });
       return;
     }
 
-    if (next.selectedIndex != null && next.board[idx] == null) {
+    if (next.selectedIndex != null && next.board[index] == null) {
       final from = next.selectedIndex!;
-      if (!(adjacent[from]?.contains(idx) ?? false)) {
-        setState(() => _state.statusText = 'النقطة غير متجاورة مع الحجر المحدد');
+      bool canFly = (player == 1 ? next.p1PiecesOnBoard : next.p2PiecesOnBoard) <= 3;
+      bool validMove = canFly || (adjacent[from]?.contains(index) ?? false);
+      if (!validMove) {
+        setState(() => _state.statusText = 'النقطة غير متجاورة مع القطعة المحددة');
         return;
       }
 
-      final boardBefore = List<int?>.from(_state.board);
+      _history.add(_state.clone());
       next.board[from] = null;
-      next.board[idx] = player;
+      next.board[index] = player;
       next.selectedIndex = null;
-      next.highlightNodes = {from, idx};
-      _syncCountsAndWin(next);
+      _syncCountsAndPhase(next);
 
-      if (_formsThabet(next.board, idx, player)) {
+      if (_formsMill(next.board, index, player)) {
         next.stage = TurnStage.removePiece;
-        next.showThabetBadge = true;
-        next.statusText = player == 1 ? 'الأبيض يجب أن يزيل حجراً من الخصم' : 'الأسود يجب أن يزيل حجراً من الخصم';
-        SoundEffects.play('mill.wav', enabled: widget.soundEnabled);
+        next.statusText = 'طاحونة! اختر قطعة للخصم لإزالتها';
         setState(() => _state = next);
       } else {
-        next.showThabetBadge = false;
         next.currentPlayer = opponent;
-        _syncCountsAndWin(next);
+        _syncCountsAndPhase(next);
         if (next.phase != GamePhase.gameOver) {
-          next.statusText = _turnText(next.currentPlayer, next.phase);
+          next.statusText = next.currentPlayer == 2
+              ? 'يفكر ${widget.aiName}🤖 (بحمد)...'
+              : 'دورك: اختر قطعة لتحريكها';
         }
-        _moves.add(MoveRecord(
-          boardBefore: boardBefore,
-          player: player,
-          from: from,
-          to: idx,
-          removedIndex: null,
-          description: '${player == 1 ? "الأبيض" : "الأسود"} حرّك حجراً',
-        ));
-        SoundEffects.play('place.wav', enabled: widget.soundEnabled);
         setState(() => _state = next);
-        if (widget.mode == GameMode.vsAi && _state.phase != GamePhase.gameOver && _state.currentPlayer == 2) {
+        _checkGameOverNotification(_state);
+        if (_vsAi && _state.phase != GamePhase.gameOver && _state.currentPlayer == 2) {
           _runAiTurn();
         }
       }
     }
   }
 
+  void _undoLastTurn() {
+    if (_aiThinking || _history.isEmpty) return;
+    // Revert back to player 1's turn
+    while (_history.isNotEmpty) {
+      final prev = _history.removeLast();
+      if (!_vsAi || prev.currentPlayer == 1) {
+        setState(() {
+          _state = prev;
+          _resultRecorded = false;
+        });
+        return;
+      }
+    }
+  }
+
+  // ==================== VERY HARD AI ENGINE ====================
   Future<void> _runAiTurn() async {
     setState(() {
       _aiThinking = true;
-      _state.statusText = 'دور الأسود: يفكر الكمبيوتر...';
+      _state.statusText = 'يفكر ${widget.aiName}🤖 (بحمد) بعمق...';
     });
 
-    await Future.delayed(const Duration(milliseconds: 350));
-    if (!mounted) return;
+    await Future.delayed(const Duration(milliseconds: 220));
 
-    final moves = _generateMoves(_state.board, 2, _state.p2RemainingToPlace);
-    if (moves.isEmpty) {
+    final snap = _state.clone();
+    final bestMove = _computeBestAiMove(snap);
+
+    if (bestMove == null) {
       setState(() {
         _aiThinking = false;
         _state.winner = 1;
         _state.phase = GamePhase.gameOver;
-        _state.winReason = 'اللاعب الثاني لا يملك حركة متاحة';
-        _state.statusText = 'فاز الأبيض • ${_state.winReason}';
+        _state.statusText = 'مبروك! فزت بالجولة 👑';
       });
+      _checkGameOverNotification(_state);
       return;
     }
 
-    _AiMove chosen;
-    if (widget.aiLevel == AiLevel.easy) {
-      chosen = moves[_rng.nextInt(moves.length)];
-    } else {
-      moves.sort((a, b) => _scoreMove(_state, b).compareTo(_scoreMove(_state, a)));
-      chosen = moves.first;
-    }
-
-    final boardBefore = List<int?>.from(_state.board);
     final next = _state.clone();
     final highlights = <int>{};
-    if (chosen.from != null) {
-      next.board[chosen.from!] = null;
-      highlights.add(chosen.from!);
+    if (bestMove.from != null) {
+      next.board[bestMove.from!] = null;
+      highlights.add(bestMove.from!);
     }
-    next.board[chosen.to] = 2;
-    highlights.add(chosen.to);
-    if (next.p2RemainingToPlace > 0) next.p2RemainingToPlace -= 1;
+    next.board[bestMove.to] = 2;
+    highlights.add(bestMove.to);
+    if (next.p2RemainingToPlace > 0) {
+      next.p2RemainingToPlace -= 1;
+    }
+    next.aiHighlightNodes = highlights;
+    _syncCountsAndPhase(next);
 
-    int? removed;
-    final madeThabet = _formsThabet(next.board, chosen.to, 2);
-    if (madeThabet) {
-      next.showThabetBadge = true;
-      removed = _pickVictim(next.board, 1);
-      if (removed != null) {
-        next.board[removed] = null;
-        highlights.add(removed);
+    if (_formsMill(next.board, bestMove.to, 2)) {
+      final victim = _chooseBestRemovalTarget(next.board, 1);
+      if (victim != null) {
+        next.board[victim] = null;
+        next.aiHighlightNodes.add(victim);
       }
-    } else {
-      next.showThabetBadge = false;
     }
 
-    next.highlightNodes = highlights;
     next.currentPlayer = 1;
     next.stage = TurnStage.selectOrPlace;
     next.selectedIndex = null;
-    _syncCountsAndWin(next);
+    _syncCountsAndPhase(next);
     if (next.phase != GamePhase.gameOver) {
-      next.statusText = _turnText(1, next.phase);
+      next.statusText = 'دورك الآن (آخر نقلة للكمبيوتر مميزة)';
     }
 
-    _moves.add(MoveRecord(
-      boardBefore: boardBefore,
-      player: 2,
-      from: chosen.from,
-      to: chosen.to,
-      removedIndex: removed,
-      description: 'الأسود لعب',
-    ));
-
-    SoundEffects.play(madeThabet ? 'mill.wav' : 'place.wav', enabled: widget.soundEnabled);
     setState(() {
       _state = next;
       _aiThinking = false;
     });
+    _checkGameOverNotification(_state);
   }
 
-  List<_AiMove> _generateMoves(List<int?> board, int player, int rem) {
-    final out = <_AiMove>[];
-    if (rem > 0) {
-      for (int i = 0; i < 24; i++) {
-        if (board[i] == null) out.add(_AiMove(from: null, to: i));
-      }
-      return out;
+  _AiMove? _computeBestAiMove(GameSnapshot snap) {
+    final moves = _generateMovesForPlayer(snap.board, 2, snap.p2RemainingToPlace);
+    if (moves.isEmpty) return null;
+
+    int depth;
+    switch (widget.difficulty) {
+      case AiDifficulty.medium:
+        depth = 2;
+        break;
+      case AiDifficulty.hard:
+        depth = 3;
+        break;
+      case AiDifficulty.extreme:
+        depth = 4;
+        break;
     }
+
+    // Order moves: mill-forming and center/high-degree first for better alpha-beta pruning
+    moves.sort((a, b) => _quickMovePriority(snap.board, b).compareTo(_quickMovePriority(snap.board, a)));
+
+    int bestScore = -1000000;
+    _AiMove? bestMove;
+    int alpha = -1000000;
+    const int beta = 1000000;
+
+    for (final m in moves.take(widget.difficulty == AiDifficulty.extreme ? 28 : 18)) {
+      final sim = _applyMoveSimulation(snap, m, 2);
+      final score = _minimax(sim, depth - 1, alpha, beta, false);
+      if (score > bestScore || (score == bestScore && _rng.nextBool())) {
+        bestScore = score;
+        bestMove = m;
+      }
+      if (score > alpha) alpha = score;
+    }
+    return bestMove ?? moves.first;
+  }
+
+  int _quickMovePriority(List<int?> board, _AiMove m) {
+    int p = 0;
+    final b = List<int?>.from(board);
+    if (m.from != null) b[m.from!] = null;
+    b[m.to] = 2;
+    if (_formsMill(b, m.to, 2)) p += 500;
+    p += (adjacent[m.to]?.length ?? 0) * 15;
+    return p;
+  }
+
+  List<_AiMove> _generateMovesForPlayer(List<int?> board, int player, int remainingToPlace) {
+    final res = <_AiMove>[];
+    if (remainingToPlace > 0) {
+      for (int i = 0; i < 24; i++) {
+        if (board[i] == null) {
+          res.add(_AiMove(from: null, to: i));
+        }
+      }
+      return res;
+    }
+
+    int count = board.where((c) => c == player).length;
+    bool canFly = count <= 3;
     for (int i = 0; i < 24; i++) {
       if (board[i] == player) {
-        for (final n in adjacent[i]!) {
-          if (board[n] == null) out.add(_AiMove(from: i, to: n));
+        if (canFly) {
+          for (int j = 0; j < 24; j++) {
+            if (board[j] == null) res.add(_AiMove(from: i, to: j));
+          }
+        } else {
+          for (final n in adjacent[i]!) {
+            if (board[n] == null) res.add(_AiMove(from: i, to: n));
+          }
         }
       }
     }
-    return out;
+    return res;
   }
 
-  int _scoreMove(GameSnapshot s, _AiMove m) {
-    final b = List<int?>.from(s.board);
-    if (m.from != null) b[m.from!] = null;
-    b[m.to] = 2;
-    int score = 0;
-    if (_formsThabet(b, m.to, 2)) score += 300;
-    for (final line in thabetLines) {
-      if (!line.contains(m.to)) continue;
-      final c1 = line.where((i) => b[i] == 1).length;
-      final emp = line.where((i) => b[i] == null).length;
-      if (c1 == 2 && emp == 1) score += 140;
+  GameSnapshot _applyMoveSimulation(GameSnapshot origin, _AiMove m, int player) {
+    final s = origin.clone();
+    if (m.from != null) s.board[m.from!] = null;
+    s.board[m.to] = player;
+    if (player == 1 && s.p1RemainingToPlace > 0) s.p1RemainingToPlace -= 1;
+    if (player == 2 && s.p2RemainingToPlace > 0) s.p2RemainingToPlace -= 1;
+
+    if (_formsMill(s.board, m.to, player)) {
+      final opp = player == 1 ? 2 : 1;
+      final victim = _chooseBestRemovalTarget(s.board, opp);
+      if (victim != null) s.board[victim] = null;
     }
-    score += (adjacent[m.to]?.length ?? 0) * 12 + _rng.nextInt(15);
+
+    s.currentPlayer = player == 1 ? 2 : 1;
+    _syncCountsAndPhase(s);
+    return s;
+  }
+
+  int? _chooseBestRemovalTarget(List<int?> board, int opponent) {
+    int? bestIdx;
+    int bestScore = -100000;
+    bool allInMills = _allOpponentInMills(board, opponent);
+
+    for (int i = 0; i < 24; i++) {
+      if (board[i] != opponent) continue;
+      if (!allInMills && _isPartOfAnyMill(board, i, opponent)) continue;
+
+      int score = 0;
+      for (final m in mills) {
+        if (!m.contains(i)) continue;
+        int oppCount = m.where((idx) => board[idx] == opponent).length;
+        int emptyCount = m.where((idx) => board[idx] == null).length;
+        if (oppCount == 2 && emptyCount == 1) score += 120;
+        if (oppCount == 1 && emptyCount == 2) score += 25;
+      }
+      score += (adjacent[i]?.length ?? 0) * 10;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  int _minimax(GameSnapshot s, int depth, int alpha, int beta, bool maximizingAi) {
+    if (s.winner == 2) return 100000 + depth * 100;
+    if (s.winner == 1) return -100000 - depth * 100;
+    if (depth <= 0) return _evaluateBoard(s);
+
+    final player = maximizingAi ? 2 : 1;
+    final rem = player == 1 ? s.p1RemainingToPlace : s.p2RemainingToPlace;
+    final moves = _generateMovesForPlayer(s.board, player, rem);
+    if (moves.isEmpty) {
+      return maximizingAi ? -90000 : 90000;
+    }
+
+    if (maximizingAi) {
+      int value = -1000000;
+      for (final m in moves.take(16)) {
+        final child = _applyMoveSimulation(s, m, 2);
+        value = max(value, _minimax(child, depth - 1, alpha, beta, false));
+        alpha = max(alpha, value);
+        if (alpha >= beta) break;
+      }
+      return value;
+    } else {
+      int value = 1000000;
+      for (final m in moves.take(16)) {
+        final child = _applyMoveSimulation(s, m, 1);
+        value = min(value, _minimax(child, depth - 1, alpha, beta, true));
+        beta = min(beta, value);
+        if (alpha >= beta) break;
+      }
+      return value;
+    }
+  }
+
+  int _evaluateBoard(GameSnapshot s) {
+    int score = 0;
+    int aiPieces = s.board.where((c) => c == 2).length + s.p2RemainingToPlace;
+    int p1Pieces = s.board.where((c) => c == 1).length + s.p1RemainingToPlace;
+    score += (aiPieces - p1Pieces) * 260;
+
+    int aiOpenTwo = 0;
+    int p1OpenTwo = 0;
+
+    for (final m in mills) {
+      int c2 = m.where((idx) => s.board[idx] == 2).length;
+      int c1 = m.where((idx) => s.board[idx] == 1).length;
+      int emp = m.where((idx) => s.board[idx] == null).length;
+
+      if (c2 == 3) score += 180;
+      if (c1 == 3) score -= 190;
+      if (c2 == 2 && emp == 1) aiOpenTwo += 1;
+      if (c1 == 2 && emp == 1) p1OpenTwo += 1;
+    }
+
+    score += aiOpenTwo * 130;
+    score -= p1OpenTwo * 155;
+    if (aiOpenTwo >= 2) score += 320; // Double-mill trap
+
+    // Mobility advantage
+    int aiMobility = 0;
+    int p1Mobility = 0;
+    for (int i = 0; i < 24; i++) {
+      if (s.board[i] == 2) {
+        aiMobility += (adjacent[i] ?? []).where((n) => s.board[n] == null).length;
+      } else if (s.board[i] == 1) {
+        p1Mobility += (adjacent[i] ?? []).where((n) => s.board[n] == null).length;
+      }
+    }
+    score += (aiMobility - p1Mobility) * 18;
     return score;
   }
 
-  int? _pickVictim(List<int?> board, int opp) {
-    final allProt = _allProtected(board, opp);
-    for (int i = 0; i < 24; i++) {
-      if (board[i] == opp && (allProt || !_isProtected(board, i, opp))) {
-        return i;
-      }
-    }
-    return null;
-  }
-
-  void _showHint() {
-    if (!widget.hintsEnabled) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('التلميحات متوقفة من الإعدادات')),
-      );
-      return;
-    }
-    final p = _state.currentPlayer;
-    final rem = p == 1 ? _state.p1RemainingToPlace : _state.p2RemainingToPlace;
-    final moves = _generateMoves(_state.board, p, rem);
-    if (moves.isNotEmpty) {
-      setState(() {
-        _state.highlightNodes = {moves.first.to};
-        _state.statusText = 'تلميح: النقطة المضيئة خيار مناسب';
-      });
+  String _difficultyLabel(AiDifficulty d) {
+    switch (d) {
+      case AiDifficulty.medium:
+        return 'متوسط';
+      case AiDifficulty.hard:
+        return 'صعب';
+      case AiDifficulty.extreme:
+        return 'صعب جداً 🔥';
     }
   }
 
-  void _replayMoves() {
-    if (_moves.isEmpty) return;
-    final firstBoard = List<int?>.from(_moves.first.boardBefore);
-    setState(() {
-      _state.board
-        ..clear()
-        ..addAll(firstBoard);
-      _state.phase = GamePhase.gameOver;
-      _state.statusText = 'إعادة عرض بداية المباراة (${_moves.length} نقلة)';
-    });
+  String _themeLabel(AppThemePreset t) {
+    switch (t) {
+      case AppThemePreset.wood:
+        return 'خشبي ملكي';
+      case AppThemePreset.emerald:
+        return 'زمردي';
+      case AppThemePreset.obsidian:
+        return 'ليلي ذهبي';
+    }
   }
 
-  Color get _boardSurfaceColor => switch (widget.boardTheme) {
-        BoardTheme.wood => const Color(0xFFD59D5D),
-        BoardTheme.emerald => const Color(0xFF2B7A5E),
-        BoardTheme.obsidian => const Color(0xFF34373F),
-      };
-
-  Color get _lineStrokeColor => switch (widget.boardTheme) {
-        BoardTheme.wood => const Color(0xFF4B3219),
-        BoardTheme.emerald => const Color(0xFFD8F3DC),
-        BoardTheme.obsidian => const Color(0xFFD9A05B),
-      };
-
-  @override
-  Widget build(BuildContext context) {
-    final p1Total = _state.p1PiecesOnBoard + _state.p1RemainingToPlace;
-    final p2Total = _state.p2PiecesOnBoard + _state.p2RemainingToPlace;
-
-    return Scaffold(
-      backgroundColor: const Color(0xFF141414),
-      body: SafeArea(
-        child: Stack(
+  void _openSettingsSheet() {
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.arrow_back),
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                      const Expanded(
-                        child: Text(
-                          'الكمبيوتر 🤖 (بحمد)',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      IconButton(
-                        icon: Icon(_isPaused ? Icons.play_arrow : Icons.pause),
-                        onPressed: () => setState(() => _isPaused = !_isPaused),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.refresh),
-                        onPressed: _newMatch,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _formatClock(_elapsedSeconds),
-                    style: const TextStyle(fontSize: 14, color: Colors.white70),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF222222),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      _isPaused ? 'اللعبة متوقفة مؤقتاً' : _state.statusText,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Text(
-                      _formatElapsed(_elapsedSeconds),
-                      style: const TextStyle(fontSize: 13, color: Colors.white54),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Expanded(
-                    child: Center(
-                      child: AspectRatio(
-                        aspectRatio: 1,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: _boardSurfaceColor,
-                            borderRadius: BorderRadius.circular(20),
-                            boxShadow: const [
-                              BoxShadow(color: Colors.black54, blurRadius: 16, offset: Offset(0, 6)),
-                            ],
-                          ),
-                          child: LayoutBuilder(
-                            builder: (ctx, c) {
-                              final w = c.maxWidth;
-                              final h = c.maxHeight;
-                              return Stack(
-                                children: [
-                                  CustomPaint(
-                                    size: Size(w, h),
-                                    painter: _BoardLinesPainter(lineColor: _lineStrokeColor, coords: nodeCoords),
-                                  ),
-                                  for (int i = 0; i < 24; i++)
-                                    Positioned(
-                                      left: nodeCoords[i].dx * w - 21,
-                                      top: nodeCoords[i].dy * h - 21,
-                                      child: GestureDetector(
-                                        onTap: () => _onNodeTap(i),
-                                        child: _buildStone(i),
-                                      ),
-                                    ),
-                                  if (_state.showThabetBadge)
-                                    Center(
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFFE5B373),
-                                          borderRadius: BorderRadius.circular(12),
-                                          boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 8)],
-                                        ),
-                                        child: const Text(
-                                          'إثبت',
-                                          style: TextStyle(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.bold,
-                                            color: Color(0xFF1E140A),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  _buildPoolRow(count: p2Total, isWhite: false),
-                  const SizedBox(height: 6),
-                  _buildPoolRow(count: p1Total, isWhite: true),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _bottomActionButton(
-                          icon: Icons.refresh,
-                          label: 'مباراة جديدة',
-                          onTap: _newMatch,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _bottomActionButton(
-                          icon: Icons.replay,
-                          label: 'إعادة العرض',
-                          onTap: _replayMoves,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _bottomActionButton(
-                          icon: Icons.lightbulb_outline,
-                          label: 'تلميح',
-                          onTap: _showHint,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: const Color(0xFF1F1F1F),
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Color(0xFF333333)),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.home, size: 18),
-                      label: const Text('الرئيسية'),
-                    ),
-                  ),
-                ],
-              ),
+            const Text('الإعدادات (محفوظة تلقائياً)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              title: const Text('المؤثرات الصوتية'),
+              value: widget.soundEnabled,
+              onChanged: (v) {
+                widget.onToggleSound(v);
+                Navigator.pop(context);
+              },
             ),
-            if (_state.phase == GamePhase.gameOver && _state.winner != null)
-              Container(
-                color: Colors.black54,
-                child: Center(
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 28),
-                    padding: const EdgeInsets.all(22),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF23201C),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: const Color(0xFF473E33)),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text('🏆', style: TextStyle(fontSize: 38)),
-                        const SizedBox(height: 8),
-                        Text(
-                          _state.winner == 1 ? 'فاز الأبيض' : 'فاز الأسود',
-                          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFFE5B373)),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'السبب: ${_state.winReason}',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 13.5, color: Colors.white70),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'الوقت المستغرق: ${_formatElapsed(_elapsedSeconds)}',
-                          style: const TextStyle(fontSize: 13.5, color: Colors.white70),
-                        ),
-                        const SizedBox(height: 16),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton(
-                            onPressed: _replayMoves,
-                            child: const Text('إعادة العرض'),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('الرئيسية'),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFD89E5A),
-                              foregroundColor: const Color(0xFF1A1107),
-                            ),
-                            onPressed: _newMatch,
-                            child: const Text('مباراة جديدة', style: TextStyle(fontWeight: FontWeight.bold)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+            const SizedBox(height: 8),
+            const Text('مستوى صعوبة ${widget.aiName}🤖 (بحمد):'),
+            const SizedBox(height: 6),
+            SegmentedButton<AiDifficulty>(
+              segments: AiDifficulty.values
+                  .map((d) => ButtonSegment<AiDifficulty>(value: d, label: Text(_difficultyLabel(d))))
+                  .toList(),
+              selected: {widget.difficulty},
+              onSelectionChanged: (set) {
+                widget.onChangeDifficulty(set.first);
+                Navigator.pop(context);
+              },
+            ),
+            const SizedBox(height: 12),
+            const Text('ثيم اللوحة:'),
+            const SizedBox(height: 6),
+            SegmentedButton<AppThemePreset>(
+              segments: AppThemePreset.values
+                  .map((t) => ButtonSegment<AppThemePreset>(value: t, label: Text(_themeLabel(t))))
+                  .toList(),
+              selected: {widget.themePreset},
+              onSelectionChanged: (set) {
+                widget.onChangeTheme(set.first);
+                Navigator.pop(context);
+              },
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildPoolRow({required int count, required bool isWhite}) {
-    final safeCount = count.clamp(0, 9);
-    return Wrap(
-      alignment: WrapAlignment.center,
-      spacing: 6,
-      children: List.generate(
-        safeCount,
-        (_) => Container(
-          width: 22,
-          height: 22,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: isWhite ? const Color(0xFFF5F5F5) : const Color(0xFF191919),
-            border: Border.all(
-              color: isWhite ? const Color(0xFF8C8C8C) : const Color(0xFF5A5A5A),
-              width: 1.5,
-            ),
-            boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 3, offset: Offset(0, 1.5))],
+  void _openStatsDialog() {
+    final winRate = widget.totalGames == 0 ? 0 : ((widget.wins / widget.totalGames) * 100).round();
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('سجل إحصائيات اللاعب'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _statRow('إجمالي المباريات', '${widget.totalGames}'),
+            _statRow('مرات الفوز', '${widget.wins}'),
+            _statRow('مرات الخسارة', '${widget.losses}'),
+            _statRow('التعادلات', '${widget.draws}'),
+            _statRow('نسبة الفوز', '$winRate%'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              widget.onResetStats();
+              Navigator.pop(context);
+            },
+            child: const Text('تصفير السجل'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إغلاق'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statRow(String label, String val) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [Text(label), Text(val, style: const TextStyle(fontWeight: FontWeight.bold))],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveAiName = '${widget.aiName}🤖 (بحمد)';
+    final boardBg = switch (widget.themePreset) {
+      AppThemePreset.wood => const Color(0xFF3A2312),
+      AppThemePreset.emerald => const Color(0xFF10382C),
+      AppThemePreset.obsidian => const Color(0xFF1A1C22),
+    };
+    final lineColor = switch (widget.themePreset) {
+      AppThemePreset.wood => const Color(0xFFD9A066),
+      AppThemePreset.emerald => const Color(0xFF6EE7B7),
+      AppThemePreset.obsidian => const Color(0xFFE5C158),
+    };
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.brandTitle),
+        actions: [
+          IconButton(icon: const Icon(Icons.bar_chart), tooltip: 'الإحصائيات', onPressed: _openStatsDialog),
+          IconButton(icon: const Icon(Icons.settings), tooltip: 'الإعدادات', onPressed: _openSettingsSheet),
+        ],
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  ChoiceChip(
+                    label: Text(_vsAi ? 'ضد $effectiveAiName' : 'لاعبان'),
+                    selected: _vsAi,
+                    onSelected: (v) {
+                      setState(() => _vsAi = true);
+                      _startNewGame();
+                    },
+                  ),
+                  Text('المستوى: ${_difficultyLabel(widget.difficulty)}', style: const TextStyle(fontSize: 13)),
+                  TextButton.icon(
+                    onPressed: _history.isNotEmpty && !_aiThinking ? _undoLastTurn : null,
+                    icon: const Icon(Icons.undo, size: 18),
+                    label: const Text('تراجع'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  _state.statusText,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: AspectRatio(
+                  aspectRatio: 1,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: boardBg,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: lineColor.withValues(alpha: 0.5), width: 2),
+                    ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final w = constraints.maxWidth;
+                        final h = constraints.maxHeight;
+                        return Stack(
+                          children: [
+                            CustomPaint(
+                              size: Size(w, h),
+                              painter: _ThabetBoardPainter(lineColor: lineColor, coords: nodeCoords),
+                            ),
+                            for (int i = 0; i < 24; i++)
+                              Positioned(
+                                left: nodeCoords[i].dx * w - 20,
+                                top: nodeCoords[i].dy * h - 20,
+                                child: GestureDetector(
+                                  onTap: () => _onNodeTap(i),
+                                  child: _buildNodeWidget(i),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  Text('أنت (أبيض): ${_state.p1PiecesOnBoard + _state.p1RemainingToPlace}'),
+                  Text('$effectiveAiName (أحمر): ${_state.p2PiecesOnBoard + _state.p2RemainingToPlace}'),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () => _startNewGame(),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('جولة جديدة'),
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget _buildStone(int idx) {
-    final v = _state.board[idx];
-    final selected = _state.selectedIndex == idx;
-    final highlighted = _state.highlightNodes.contains(idx);
+  Widget _buildNodeWidget(int idx) {
+    final occupant = _state.board[idx];
+    final isSelected = _state.selectedIndex == idx;
+    final isAiLast = _state.aiHighlightNodes.contains(idx);
 
-    if (v == null) {
-      return SizedBox(
-        width: 42,
-        height: 42,
-        child: Center(
-          child: Container(
-            width: highlighted ? 18 : 13,
-            height: highlighted ? 18 : 13,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: highlighted ? Colors.amberAccent : const Color(0xFFF6F2EC),
-              border: Border.all(color: const Color(0xFF4B3219), width: 2),
-            ),
-          ),
-        ),
-      );
+    Color fill;
+    if (occupant == 1) {
+      fill = const Color(0xFFF8FAFC);
+    } else if (occupant == 2) {
+      fill = const Color(0xFFEF4444);
+    } else {
+      fill = Colors.amber.withValues(alpha: 0.22);
     }
 
-    final isWhite = v == 1;
     return Container(
-      width: 42,
-      height: 42,
+      width: 40,
+      height: 40,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: isWhite ? const Color(0xFFF7F7F7) : const Color(0xFF171717),
+        color: fill,
         border: Border.all(
-          color: selected
+          color: isSelected
               ? Colors.cyanAccent
-              : (highlighted ? Colors.amberAccent : (isWhite ? const Color(0xFF7A7A7A) : const Color(0xFF525252))),
-          width: (selected || highlighted) ? 3 : 2,
+              : (isAiLast ? Colors.orangeAccent : Colors.black54),
+          width: isSelected || isAiLast ? 3.5 : 1.5,
         ),
-        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 5, offset: Offset(0, 2.5))],
-      ),
-    );
-  }
-
-  Widget _bottomActionButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return OutlinedButton(
-      style: OutlinedButton.styleFrom(
-        backgroundColor: const Color(0xFF1F1F1F),
-        foregroundColor: Colors.white,
-        side: const BorderSide(color: Color(0xFF333333)),
-        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-      onPressed: onTap,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: const Color(0xFFD89E5A)),
-          const SizedBox(width: 4),
-          Flexible(child: Text(label, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5))),
-        ],
+        boxShadow: isAiLast
+            ? [const BoxShadow(color: Colors.orangeAccent, blurRadius: 8, spreadRadius: 1)]
+            : null,
       ),
     );
   }
@@ -1372,40 +1058,44 @@ class _AiMove {
   _AiMove({required this.from, required this.to});
 }
 
-class _BoardLinesPainter extends CustomPainter {
+class _ThabetBoardPainter extends CustomPainter {
   final Color lineColor;
   final List<Offset> coords;
 
-  _BoardLinesPainter({required this.lineColor, required this.coords});
+  _ThabetBoardPainter({required this.lineColor, required this.coords});
 
   @override
   void paint(Canvas canvas, Size size) {
-    final p = Paint()
+    final paint = Paint()
       ..color = lineColor
-      ..strokeWidth = 3.2
+      ..strokeWidth = 2.6
       ..style = PaintingStyle.stroke;
 
-    void seg(int a, int b) {
+    void connect(int a, int b) {
       canvas.drawLine(
         Offset(coords[a].dx * size.width, coords[a].dy * size.height),
         Offset(coords[b].dx * size.width, coords[b].dy * size.height),
-        p,
+        paint,
       );
     }
 
-    seg(0, 1); seg(1, 2); seg(2, 14); seg(14, 23);
-    seg(23, 22); seg(22, 21); seg(21, 9); seg(9, 0);
+    // Outer square
+    connect(0, 1); connect(1, 2); connect(2, 14); connect(14, 23);
+    connect(23, 22); connect(22, 21); connect(21, 9); connect(9, 0);
 
-    seg(3, 4); seg(4, 5); seg(5, 13); seg(13, 20);
-    seg(20, 19); seg(19, 18); seg(18, 10); seg(10, 3);
+    // Middle square
+    connect(3, 4); connect(4, 5); connect(5, 13); connect(13, 20);
+    connect(20, 19); connect(19, 18); connect(18, 10); connect(10, 3);
 
-    seg(6, 7); seg(7, 8); seg(8, 12); seg(12, 17);
-    seg(17, 16); seg(16, 15); seg(15, 11); seg(11, 6);
+    // Inner square
+    connect(6, 7); connect(7, 8); connect(8, 12); connect(12, 17);
+    connect(17, 16); connect(16, 15); connect(15, 11); connect(11, 6);
 
-    seg(1, 4); seg(4, 7);
-    seg(9, 10); seg(10, 11);
-    seg(12, 13); seg(13, 14);
-    seg(16, 19); seg(19, 22);
+    // Cross connectors
+    connect(1, 4); connect(4, 7);
+    connect(9, 10); connect(10, 11);
+    connect(12, 13); connect(13, 14);
+    connect(16, 19); connect(19, 22);
   }
 
   @override

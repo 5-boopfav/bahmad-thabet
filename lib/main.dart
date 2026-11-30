@@ -1186,6 +1186,266 @@ class _GamePageState extends State<GamePage>
     return near[from].where((i) => board[i] == 0).toList();
   }
 
+  int _totalAvailableMovesFor(int p) {
+    int count = 0;
+    for (int i = 0; i < 24; i++) {
+      if (board[i] == p) {
+        for (final n in near[i]) {
+          if (board[n] == 0) count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  int _countCompletedMillsFor(int p) {
+    int count = 0;
+    for (final m in mills) {
+      if (m.every((i) => board[i] == p)) count++;
+    }
+    return count;
+  }
+
+  int _countAlmostMillsFor(int p) {
+    int count = 0;
+    for (final m in mills) {
+      int own = 0;
+      int empty = 0;
+      for (final i in m) {
+        if (board[i] == p) {
+          own++;
+        } else if (board[i] == 0) {
+          empty++;
+        }
+      }
+      if (own == 2 && empty == 1) count++;
+    }
+    return count;
+  }
+
+  /// يحسب قوة تشكيل «الدوار» للاعب p:
+  /// يشمل وجود صف/خط مكتمل أو شبه مكتمل مع حجر أو نقطة متصلة تسمح
+  /// بإغلاق «ثبّت» ثم التحرك لنقطة مجاورة وإعادة تشكيل «ثبّت» بشكل متكرر.
+  double _evaluateRotatorPotential(int p, {required bool includePlacementPrep}) {
+    double score = 0.0;
+
+    // 1. رصد حجر متحرّك حالياً يمكنه تكوين «ثبّت» في نقلة، أو يمتلك نقطة مجاورة قادرة على تكوين «ثبّت»
+    for (int from = 0; from < 24; from++) {
+      if (board[from] != p) continue;
+
+      int millReadyNeighbors = 0;
+      for (final n in near[from]) {
+        if (board[n] != 0) continue;
+        board[from] = 0;
+        board[n] = p;
+        final makesNow = hasMill(n, p);
+        board[from] = p;
+        board[n] = 0;
+
+        if (makesNow) {
+          millReadyNeighbors++;
+          score += 36.0;
+
+          // تحقق هل توجد نقطة مجاورة أخرى حول n تتيح الارتداد وإعادة تشكيل «ثبّت»
+          for (final n2 in near[n]) {
+            if (board[n2] == 0 && n2 != from) {
+              board[n] = p;
+              board[n2] = 0;
+              for (final backTarget in near[n2]) {
+                if (backTarget == n || (board[backTarget] == 0 && backTarget != n2)) {
+                  board[n2] = 0;
+                  board[backTarget] = p;
+                  if (hasMill(backTarget, p)) {
+                    score += 58.0;
+                  }
+                  board[backTarget] = 0;
+                }
+              }
+              board[n] = 0;
+            }
+          }
+        }
+      }
+
+      if (millReadyNeighbors >= 1) {
+        score += 18.0 * millReadyNeighbors;
+      }
+    }
+
+    // 2. التحضير المبكر للدوار منذ مرحلة الرص أو الخطوط المتداخلة
+    if (includePlacementPrep) {
+      for (final m in mills) {
+        int own = 0;
+        int empty = 0;
+        int emptyIdx = -1;
+        for (final idx in m) {
+          if (board[idx] == p) {
+            own++;
+          } else if (board[idx] == 0) {
+            empty++;
+            emptyIdx = idx;
+          }
+        }
+        if (own == 2 && empty == 1 && emptyIdx != -1) {
+          score += 22.0;
+          // إذا كانت النقطة الفارغة متصلة بنقطة فارغة أخرى على خط آخر
+          for (final adj in near[emptyIdx]) {
+            if (board[adj] == 0) {
+              score += 12.0;
+              for (final m2 in mills) {
+                if (!m2.contains(emptyIdx) && m2.contains(adj)) {
+                  int own2 = 0;
+                  for (final k in m2) {
+                    if (board[k] == p) own2++;
+                  }
+                  if (own2 >= 1) score += 16.0;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return score;
+  }
+
+  /// يحسب قوة محاصرة الخصم (3 - p) وتقييد حركات أحجاره
+  double _evaluateEncirclement(int aiPlayer) {
+    final opp = 3 - aiPlayer;
+    double score = 0.0;
+
+    int oppMobility = 0;
+    int trappedStones = 0;
+    int lowMobilityStones = 0;
+
+    for (int i = 0; i < 24; i++) {
+      if (board[i] == opp) {
+        int freeAdj = 0;
+        for (final n in near[i]) {
+          if (board[n] == 0) freeAdj++;
+        }
+        oppMobility += freeAdj;
+        if (freeAdj == 0) {
+          trappedStones++;
+          score += 42.0;
+        } else if (freeAdj == 1) {
+          lowMobilityStones++;
+          score += 18.0;
+        } else {
+          score -= freeAdj * 4.5;
+        }
+      } else if (board[i] == 0) {
+        // مكافأة السيطرة على النقاط الفارغة المتصلة بأحجار الخصم
+        int touchesOpp = 0;
+        int touchesAi = 0;
+        for (final n in near[i]) {
+          if (board[n] == opp) touchesOpp++;
+          if (board[n] == aiPlayer) touchesAi++;
+        }
+        if (touchesOpp > 0 && touchesAi > 0) {
+          score += touchesOpp * 9.0;
+        }
+      }
+    }
+
+    score += trappedStones * 25.0;
+    score += lowMobilityStones * 8.0;
+    score -= oppMobility * 3.0;
+    return score;
+  }
+
+  double _evaluatePositionForPlacement(int candidateIndex) {
+    // يفترض أن board[candidateIndex] تم ضبطه على 2 مسبقاً
+    double score = 0.0;
+
+    // 1. تكوين «ثبّت» فوري أثناء الرص (يفيد في أولوية الإزالة بعد الرص)
+    if (hasMill(candidateIndex, 2)) {
+      score += 48.0;
+    }
+
+    // 2. منع الخصم من تكوين «ثبّت» في هذه النقطة
+    board[candidateIndex] = 1;
+    final oppMillHere = hasMill(candidateIndex, 1);
+    board[candidateIndex] = 2;
+    if (oppMillHere) {
+      score += 55.0;
+    }
+
+    // 3. خطوط شبه مكتملة للكمبيوتر ومنع خطوط شبه مكتملة للخصم
+    score += _countAlmostMillsFor(2) * 14.0;
+    score -= _countAlmostMillsFor(1) * 16.0;
+
+    // 4. بناء «الدوار» مبكراً منذ مرحلة وضع الأحجار
+    score += _evaluateRotatorPotential(2, includePlacementPrep: true);
+    score -= _evaluateRotatorPotential(1, includePlacementPrep: true) * 0.75;
+
+    // 5. محاصرة وتضييق الخناق على أحجار الخصم مبكراً
+    score += _evaluateEncirclement(2) * 0.85;
+
+    // 6. مرونة الحركة والاتصال للنقطة
+    int freeNeighbors = 0;
+    for (final n in near[candidateIndex]) {
+      if (board[n] == 0) freeNeighbors++;
+    }
+    score += freeNeighbors * 3.5;
+
+    return score;
+  }
+
+  double _evaluatePositionForMove(int from, int to) {
+    // يفترض أن الحركة من `from` إلى `to` قد طُبقت مؤقتاً على `board`
+    double score = 0.0;
+
+    // 1. مكسب تكوين «ثبّت» مباشر
+    if (hasMill(to, 2)) {
+      score += 120.0;
+    }
+
+    // 2. إغلاق أو تضييق حركة الخصم بشكل فوري
+    final oppMoves = _totalAvailableMovesFor(1);
+    if (oppMoves == 0) {
+      score += 500.0;
+    } else if (oppMoves <= 2) {
+      score += 95.0;
+    }
+
+    // 3. قاعدة الحجرين
+    final oppStones = stoneCount(1);
+    if (oppStones <= 2) {
+      score += 600.0;
+    } else if (oppStones == 3) {
+      score += 35.0;
+    }
+
+    // 4. تكتيك «الدوار» (الاستمرار في تكرار «ثبّت» أو بناء/حماية الدوار)
+    score += _evaluateRotatorPotential(2, includePlacementPrep: true) * 1.25;
+    score -= _evaluateRotatorPotential(1, includePlacementPrep: true) * 0.9;
+
+    // 5. محاصرة وتقفيل أحجار الخصم
+    score += _evaluateEncirclement(2) * 1.3;
+
+    // 6. منع تهديدات «ثبّت» للخصم في نقلة واحدة
+    int oppImmediateMillThreats = 0;
+    for (int oi = 0; oi < 24; oi++) {
+      if (board[oi] != 1) continue;
+      for (final on in near[oi]) {
+        if (board[on] != 0) continue;
+        board[oi] = 0;
+        board[on] = 1;
+        if (hasMill(on, 1)) oppImmediateMillThreats++;
+        board[oi] = 1;
+        board[on] = 0;
+      }
+    }
+    score -= oppImmediateMillThreats * 65.0;
+
+    // 7. الحفاظ على عدد «ثبّت» مكتملة للكمبيوتر
+    score += _countCompletedMillsFor(2) * 20.0;
+
+    return score;
+  }
+
   void _saveHistory() {
     history.add(List.from(board));
   }
@@ -1231,28 +1491,49 @@ class _GamePageState extends State<GamePage>
     options.shuffle();
     int chosen = options.first;
 
-    if (widget.difficulty >= 2) {
+    if (widget.difficulty == 1) {
       for (final i in options) {
         board[i] = 2;
         final makes = formsMill(i, 2);
         board[i] = 0;
-
         if (makes) {
           chosen = i;
           break;
         }
       }
+    } else if (widget.difficulty == 2) {
+      double bestScore = -double.infinity;
+      for (final i in options) {
+        board[i] = 2;
+        double s = _evaluatePositionForPlacement(i) * 0.75;
+        board[i] = 0;
+        if (s > bestScore) {
+          bestScore = s;
+          chosen = i;
+        }
+      }
+    } else {
+      double bestScore = -double.infinity;
+      for (final i in options) {
+        board[i] = 2;
+        double s = _evaluatePositionForPlacement(i);
 
-      if (widget.difficulty == 3) {
-        for (final i in options) {
-          board[i] = 1;
-          final blocks = formsMill(i, 1);
-          board[i] = 0;
-
-          if (blocks) {
-            chosen = i;
-            break;
+        // نظر أعمق خطوة للخصم في المستوى الصعب لتقدير الرد
+        double worstReply = 0.0;
+        for (int j = 0; j < 24; j++) {
+          if (board[j] != 0) continue;
+          board[j] = 1;
+          if (hasMill(j, 1)) {
+            worstReply -= 45.0;
           }
+          board[j] = 0;
+        }
+        s += worstReply * 0.65;
+        board[i] = 0;
+
+        if (s > bestScore) {
+          bestScore = s;
+          chosen = i;
         }
       }
     }
@@ -1298,30 +1579,64 @@ class _GamePageState extends State<GamePage>
     moves.shuffle();
     List<int> chosen = moves.first;
 
-    for (final move in moves) {
-      board[move[0]] = 0;
-      board[move[1]] = 2;
-      final makes = hasMill(move[1], 2);
-      board[move[0]] = 2;
-      board[move[1]] = 0;
-
-      if (makes) {
-        chosen = move;
-        break;
-      }
-    }
-
-    if (widget.difficulty == 3) {
+    if (widget.difficulty == 1) {
       for (final move in moves) {
         board[move[0]] = 0;
         board[move[1]] = 2;
-        final blocks = hasMill(move[1], 1);
+        final makes = hasMill(move[1], 2);
         board[move[0]] = 2;
         board[move[1]] = 0;
 
-        if (blocks) {
+        if (makes) {
           chosen = move;
           break;
+        }
+      }
+    } else if (widget.difficulty == 2) {
+      double bestScore = -double.infinity;
+      for (final move in moves) {
+        board[move[0]] = 0;
+        board[move[1]] = 2;
+        final s = _evaluatePositionForMove(move[0], move[1]) * 0.8;
+        board[move[0]] = 2;
+        board[move[1]] = 0;
+
+        if (s > bestScore) {
+          bestScore = s;
+          chosen = move;
+        }
+      }
+    } else {
+      double bestScore = -double.infinity;
+      for (final move in moves) {
+        board[move[0]] = 0;
+        board[move[1]] = 2;
+        double s = _evaluatePositionForMove(move[0], move[1]);
+
+        // فحص أفضل رد للخصم بعد هذه النقلة (Minimax بعمق 2)
+        double worstOppResponse = 0.0;
+        for (int oi = 0; oi < 24; oi++) {
+          if (board[oi] != 1) continue;
+          for (final on in near[oi]) {
+            if (board[on] != 0) continue;
+            board[oi] = 0;
+            board[on] = 1;
+            double oppVal = 0.0;
+            if (hasMill(on, 1)) oppVal += 105.0;
+            oppVal += _evaluateRotatorPotential(1, includePlacementPrep: false) * 0.85;
+            if (oppVal > worstOppResponse) worstOppResponse = oppVal;
+            board[oi] = 1;
+            board[on] = 0;
+          }
+        }
+        s -= worstOppResponse * 0.8;
+
+        board[move[0]] = 2;
+        board[move[1]] = 0;
+
+        if (s > bestScore) {
+          bestScore = s;
+          chosen = move;
         }
       }
     }
@@ -1357,11 +1672,47 @@ class _GamePageState extends State<GamePage>
 
     int target = targets.first;
 
-    if (widget.difficulty >= 2) {
+    if (widget.difficulty == 1) {
       target = targets.firstWhere(
         (i) => !hasMill(i, 1),
         orElse: () => targets.first,
       );
+    } else {
+      double bestRemoveScore = -double.infinity;
+      for (final idx in targets) {
+        double rScore = 0.0;
+        if (!hasMill(idx, 1)) {
+          rScore += 45.0;
+        } else {
+          rScore -= 25.0;
+        }
+
+        // أولوية إزالة الحجر الذي يساهم في خطوط شبه مكتملة أو «دوار» للخصم
+        for (final m in mills) {
+          if (m.contains(idx)) {
+            int own = 0;
+            int empty = 0;
+            for (final k in m) {
+              if (board[k] == 1) own++;
+              if (board[k] == 0) empty++;
+            }
+            if (own == 2 && empty == 1) rScore += 32.0;
+            if (own >= 1) rScore += 8.0 * own;
+          }
+        }
+
+        // تفضيل إزالة حجر يملك حرية حركة عالية لتقليل خيارات الخصم أو تقريب خسارته
+        int freeAdj = 0;
+        for (final n in near[idx]) {
+          if (board[n] == 0) freeAdj++;
+        }
+        rScore += freeAdj * 4.0;
+
+        if (rScore > bestRemoveScore) {
+          bestRemoveScore = rScore;
+          target = idx;
+        }
+      }
     }
 
     setState(() {

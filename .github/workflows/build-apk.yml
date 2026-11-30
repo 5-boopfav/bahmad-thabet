@@ -32,6 +32,12 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
+          LT = chr(60)
+          GT = chr(62)
+
+          def gen(base, inner):
+              return f"{base}{LT}{inner}{GT}()"
+
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           if os.path.exists(manifest_path):
               with open(manifest_path, "r", encoding="utf-8") as f:
@@ -82,6 +88,11 @@ jobs:
           else:
               main_activity_kt = os.path.join(kotlin_root, "com/example/bahmad_thabet/MainActivity.kt")
               os.makedirs(os.path.dirname(main_activity_kt), exist_ok=True)
+
+          map_type = f"Map{LT}String, String{GT}"
+          empty_map_list = gen("emptyList", map_type)
+          array_map_list = gen("ArrayList", map_type)
+          array_str_list = gen("ArrayList", "String")
 
           bridge_lines = [
               f"package {pkg_name}",
@@ -162,14 +173,14 @@ jobs:
               '                    "getBondedDevices" -> {',
               "                        val adapter = getBtAdapter()",
               "                        if (adapter == null || !adapter.isEnabled) {",
-              "                            result.success(emptyList())",
+              f"                            result.success({empty_map_list})",
               "                            return@setMethodCallHandler",
               "                        }",
               "                        if (!hasConnectPermission()) {",
-              "                            result.success(emptyList())",
+              f"                            result.success({empty_map_list})",
               "                            return@setMethodCallHandler",
               "                        }",
-              "                        val list = ArrayList()",
+              f"                        val list = {array_map_list}",
               "                        try {",
               "                            adapter.bondedDevices?.forEach { dev ->",
               "                                list.add(",
@@ -184,11 +195,11 @@ jobs:
               "                        result.success(list)",
               "                    }",
               '                    "connect" -> {',
-              '                        val address = call.argument<String>("address") ?: ""',
+              f'                        val address = call.argument{LT}String{GT}("address") ?: ""',
               "                        connectToAddress(address, result)",
               "                    }",
               '                    "send" -> {',
-              '                        val line = call.argument<String>("line") ?: ""',
+              f'                        val line = call.argument{LT}String{GT}("line") ?: ""',
               "                        sendLine(line, result)",
               "                    }",
               '                    "disconnect" -> {',
@@ -221,7 +232,7 @@ jobs:
               "    }",
               "",
               "    private fun requestBtPermissions(result: MethodChannel.Result) {",
-              "        val needed = ArrayList()",
+              f"        val needed = {array_str_list}",
               "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {",
               "            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {",
               "                needed.add(Manifest.permission.BLUETOOTH_CONNECT)",

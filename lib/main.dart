@@ -12,6 +12,32 @@ void main() {
 
 enum AiSpeed { slow, normal, fast }
 
+class PrefsStore {
+  static const MethodChannel _channel =
+      MethodChannel('com.bahmad.thabet/bluetooth');
+
+  static Future> load() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<String>('loadPrefs')
+          .timeout(const Duration(seconds: 3));
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  static Future<void> save(Map<String, dynamic> data) async {
+    try {
+      await _channel
+          .invokeMethod('savePrefs', {'json': jsonEncode(data)})
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+}
+
 class BtDeviceInfo {
   final String name;
   final String address;
@@ -223,11 +249,11 @@ const List<BoardTheme> boardThemes = [
 ];
 
 const List<Color> appBackgrounds = [
+  Color(0xffffffff),
   Color(0xff2b2c2d),
   Color(0xff383a3c),
   Color(0xff1b1c1d),
   Color(0xff34271f),
-  Color(0xffe8edf4),
 ];
 
 class ThabetApp extends StatefulWidget {
@@ -248,6 +274,59 @@ class _ThabetAppState extends State<ThabetApp> {
 
   BoardTheme get theme => boardThemes[themeIndex];
   Color get appBackground => appBackgrounds[backgroundIndex];
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreSavedSettings();
+  }
+
+  Future<void> _restoreSavedSettings() async {
+    final saved = await PrefsStore.load();
+    if (!mounted || saved.isEmpty) return;
+
+    setState(() {
+      final tIdx = saved['themeIndex'];
+      if (tIdx is int && tIdx >= 0 && tIdx < boardThemes.length) {
+        themeIndex = tIdx;
+      }
+      final bIdx = saved['backgroundIndex'];
+      if (bIdx is int && bIdx >= 0 && bIdx < appBackgrounds.length) {
+        backgroundIndex = bIdx;
+      }
+      if (saved['soundEnabled'] is bool) {
+        soundEnabled = saved['soundEnabled'] as bool;
+      }
+      if (saved['vibrationEnabled'] is bool) {
+        vibrationEnabled = saved['vibrationEnabled'] as bool;
+      }
+      if (saved['showLegalMoves'] is bool) {
+        showLegalMoves = saved['showLegalMoves'] as bool;
+      }
+      final speedName = saved['aiSpeed'];
+      if (speedName is String) {
+        for (final s in AiSpeed.values) {
+          if (s.name == speedName) {
+            aiSpeed = s;
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  void _persistSettings() {
+    unawaited(
+      PrefsStore.save({
+        'themeIndex': themeIndex,
+        'backgroundIndex': backgroundIndex,
+        'soundEnabled': soundEnabled,
+        'vibrationEnabled': vibrationEnabled,
+        'showLegalMoves': showLegalMoves,
+        'aiSpeed': aiSpeed.name,
+      }),
+    );
+  }
 
   void sound() {
     if (soundEnabled) {
@@ -282,20 +361,22 @@ class _ThabetAppState extends State<ThabetApp> {
       showLegalMoves = true;
       aiSpeed = AiSpeed.normal;
     });
+    _persistSettings();
   }
 
   @override
   Widget build(BuildContext context) {
+    final brightness = ThemeData.estimateBrightnessForColor(appBackground);
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'ثبّت',
       theme: ThemeData(
-        brightness: ThemeData.estimateBrightnessForColor(appBackground),
+        brightness: brightness,
         useMaterial3: true,
         scaffoldBackgroundColor: appBackground,
         colorScheme: ColorScheme.fromSeed(
           seedColor: theme.accent,
-          brightness: ThemeData.estimateBrightnessForColor(appBackground),
+          brightness: brightness,
         ),
       ),
       home: HomePage(
@@ -303,16 +384,36 @@ class _ThabetAppState extends State<ThabetApp> {
         themeIndex: themeIndex,
         appBackground: appBackground,
         backgroundIndex: backgroundIndex,
-        onThemeChanged: (v) => setState(() => themeIndex = v),
-        onBackgroundChanged: (v) => setState(() => backgroundIndex = v),
+        onThemeChanged: (v) {
+          setState(() => themeIndex = v);
+          _persistSettings();
+        },
+        onBackgroundChanged: (v) {
+          setState(() => backgroundIndex = v);
+          _persistSettings();
+        },
         soundEnabled: soundEnabled,
         vibrationEnabled: vibrationEnabled,
         showLegalMoves: showLegalMoves,
         aiSpeed: aiSpeed,
-        onSoundChanged: (v) => setState(() => soundEnabled = v),
-        onVibrationChanged: (v) => setState(() => vibrationEnabled = v),
-        onShowLegalMovesChanged: (v) => setState(() => showLegalMoves = v),
-        onAiSpeedChanged: (v) => setState(() => aiSpeed = v),
+        onSoundChanged: (v) {
+          setState(() => soundEnabled = v);
+          _persistSettings();
+          if (v) SoundFX.playPlace(true);
+        },
+        onVibrationChanged: (v) {
+          setState(() => vibrationEnabled = v);
+          _persistSettings();
+          if (v) HapticFeedback.selectionClick();
+        },
+        onShowLegalMovesChanged: (v) {
+          setState(() => showLegalMoves = v);
+          _persistSettings();
+        },
+        onAiSpeedChanged: (v) {
+          setState(() => aiSpeed = v);
+          _persistSettings();
+        },
         onResetSettings: resetSettings,
         sound: sound,
         playPlaceSound: playPlaceSound,
@@ -395,7 +496,7 @@ class HomePage extends StatelessWidget {
                   ]
                 : [
                     appBackground,
-                    appBackground.withOpacity(0.85),
+                    appBackground,
                   ],
           ),
         ),
@@ -414,7 +515,7 @@ class HomePage extends StatelessWidget {
                     border: Border.all(color: theme.lines, width: 2.5),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(.45),
+                        color: Colors.black.withOpacity(.25),
                         blurRadius: 18,
                         offset: const Offset(0, 8),
                       ),
@@ -557,6 +658,7 @@ class HomePage extends StatelessWidget {
     bool btActive = false,
     int? btLocalPlayer,
     String? btPeerName,
+    bool btIsServer = false,
   }) {
     sound();
     vibrate();
@@ -578,6 +680,7 @@ class HomePage extends StatelessWidget {
           btActive: btActive,
           btLocalPlayer: btLocalPlayer,
           btPeerName: btPeerName,
+          btIsServer: btIsServer,
         ),
       ),
     );
@@ -592,7 +695,7 @@ class HomePage extends StatelessWidget {
       backgroundColor: const Color(0xff2b2c2e),
       builder: (ctx) => BluetoothLobbySheet(
         theme: theme,
-        onConnected: (localPlayer, peerName) {
+        onConnected: (localPlayer, peerName, {required bool isServer}) {
           if (!ctx.mounted) return;
           Navigator.pop(ctx);
           if (!context.mounted) return;
@@ -603,6 +706,7 @@ class HomePage extends StatelessWidget {
             btActive: true,
             btLocalPlayer: localPlayer,
             btPeerName: peerName,
+            btIsServer: isServer,
           );
         },
       ),
@@ -862,7 +966,7 @@ class HomePage extends StatelessWidget {
                   const Align(
                     alignment: Alignment.centerRight,
                     child: Text(
-                      'خلفية التطبيق',
+                      'خلفية الطاولة',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         color: Colors.white,
@@ -962,7 +1066,8 @@ class HomePage extends StatelessWidget {
 
 class BluetoothLobbySheet extends StatefulWidget {
   final BoardTheme theme;
-  final void Function(int localPlayer, String peerName) onConnected;
+  final void Function(int localPlayer, String peerName, {required bool isServer})
+      onConnected;
 
   const BluetoothLobbySheet({
     super.key,
@@ -1060,7 +1165,12 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
       if (line == '__BT_CLIENT_CONNECTED__') {
         _waitSub?.cancel();
         _waitingForPeer = false;
-        widget.onConnected(_serverRole, 'صديقك');
+        unawaited(
+          BtBridge.sendLine(
+            jsonEncode({'t': 'role', 'p': 3 - _serverRole}),
+          ),
+        );
+        widget.onConnected(_serverRole, 'صديقك', isServer: true);
       }
     });
 
@@ -1102,7 +1212,12 @@ class _BluetoothLobbySheetState extends State<BluetoothLobbySheet> {
     if (!mounted) return;
 
     if (ok) {
-      widget.onConnected(localPlayer, device.name);
+      unawaited(
+        BtBridge.sendLine(
+          jsonEncode({'t': 'role', 'p': 3 - localPlayer}),
+        ),
+      );
+      widget.onConnected(localPlayer, device.name, isServer: false);
     } else {
       setState(() {
         _connecting = false;
@@ -1354,6 +1469,7 @@ class GamePage extends StatefulWidget {
   final bool btActive;
   final int? btLocalPlayer;
   final String? btPeerName;
+  final bool btIsServer;
 
   const GamePage({
     super.key,
@@ -1371,6 +1487,7 @@ class GamePage extends StatefulWidget {
     this.btActive = false,
     this.btLocalPlayer,
     this.btPeerName,
+    this.btIsServer = false,
   });
 
   @override
@@ -1421,6 +1538,7 @@ class _GamePageState extends State<GamePage>
 
   late int starter;
   late int turn;
+  late int _syncedLocalPlayer;
 
   int whitePlaced = 0;
   int blackPlaced = 0;
@@ -1457,7 +1575,7 @@ class _GamePageState extends State<GamePage>
   String winReason = '';
 
   bool get isBluetoothMode => widget.btActive;
-  int get localBtPlayer => widget.btLocalPlayer ?? 1;
+  int get localBtPlayer => _syncedLocalPlayer;
 
   bool get isMyTurnInBluetooth {
     if (!isBluetoothMode) return true;
@@ -1486,6 +1604,7 @@ class _GamePageState extends State<GamePage>
   @override
   void initState() {
     super.initState();
+    _syncedLocalPlayer = widget.btLocalPlayer ?? 1;
     starter = isBluetoothMode ? 1 : nextStarter;
     turn = starter;
     status = isBluetoothMode
@@ -1547,6 +1666,7 @@ class _GamePageState extends State<GamePage>
           _btConnected = false;
           status = 'انقطع اتصال البلوتوث مع الصديق';
         });
+        widget.vibrate();
         return;
       }
       _handleBluetoothMessage(rawLine);
@@ -1563,7 +1683,16 @@ class _GamePageState extends State<GamePage>
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
       final type = map['t'] as String?;
-      if (type == 'place') {
+      if (type == 'role') {
+        final assigned = map['p'];
+        if (assigned == 1 || assigned == 2) {
+          setState(() {
+            _syncedLocalPlayer = assigned as int;
+            status =
+                'متصل بالبلوتوث (${playerName(_syncedLocalPlayer)}) • دور ${playerName(turn)}';
+          });
+        }
+      } else if (type == 'place') {
         final idx = map['i'] as int;
         _placeStone(idx, fromRemote: true);
       } else if (type == 'move') {
@@ -2538,7 +2667,7 @@ class _GamePageState extends State<GamePage>
     _flyController.stop();
     setState(() {
       _flyingStone = null;
-      starter = 3 - starter;
+      starter = isBluetoothMode ? 1 : (3 - starter);
       nextStarter = starter;
       turn = starter;
 
@@ -2570,7 +2699,9 @@ class _GamePageState extends State<GamePage>
       millCelebration = false;
       highlightedMill.clear();
 
-      status = 'مباراة جديدة. يبدأ ${playerName(turn)}.';
+      status = isBluetoothMode
+          ? 'مباراة جديدة • دور ${playerName(turn)}'
+          : 'مباراة جديدة. يبدأ ${playerName(turn)}.';
     });
 
     if (!fromRemote) {
@@ -2716,6 +2847,96 @@ class _GamePageState extends State<GamePage>
     super.dispose();
   }
 
+  Widget _bluetoothStatusBanner(bool isDarkBg) {
+    final myTurn = isMyTurnInBluetooth;
+    final connLabel = _btConnected ? 'متصل مباشرة' : 'منقطع';
+    final turnLabel = !_btConnected
+        ? 'انقطع الاتصال بالبلوتوث'
+        : (myTurn ? 'دورك الآن' : 'بانتظار حركة صديقك');
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(18, 2, 18, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: !_btConnected
+            ? Colors.redAccent.withOpacity(.16)
+            : (myTurn
+                ? widget.theme.accent.withOpacity(.22)
+                : (isDarkBg
+                    ? Colors.white.withOpacity(.07)
+                    : Colors.black.withOpacity(.05))),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: !_btConnected
+              ? Colors.redAccent.withOpacity(.6)
+              : (myTurn
+                  ? widget.theme.accent
+                  : (isDarkBg ? Colors.white24 : Colors.black12)),
+        ),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            children: [
+              Icon(
+                !_btConnected
+                    ? Icons.bluetooth_disabled
+                    : (myTurn
+                        ? Icons.play_circle_fill
+                        : Icons.hourglass_bottom),
+                size: 16,
+                color: !_btConnected
+                    ? Colors.redAccent
+                    : (isDarkBg ? Colors.white : Colors.black87),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                turnLabel,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: !_btConnected
+                      ? Colors.redAccent
+                      : (isDarkBg ? Colors.white : Colors.black87),
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Text(
+                connLabel,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: !_btConnected
+                      ? Colors.redAccent
+                      : (isDarkBg ? Colors.white70 : Colors.black54),
+                ),
+              ),
+              if (!_btConnected) ...[
+                const SizedBox(width: 6),
+                InkWell(
+                  onTap: () => Navigator.pop(context),
+                  child: const Text(
+                    'خروج',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.redAccent,
+                      decoration: TextDecoration.underline,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDarkBg =
@@ -2763,7 +2984,7 @@ class _GamePageState extends State<GamePage>
                   ]
                 : [
                     widget.appBackground,
-                    widget.appBackground.withOpacity(0.88),
+                    widget.appBackground,
                   ],
           ),
         ),
@@ -2775,12 +2996,13 @@ class _GamePageState extends State<GamePage>
 
               final boardSize = math.min(
                 availableWidth,
-                availableHeight * .55,
+                availableHeight * .53,
               ).clamp(0.0, 540.0);
               _currentBoardSize = boardSize;
 
               return Column(
                 children: [
+                  if (isBluetoothMode) _bluetoothStatusBanner(isDarkBg),
                   SizedBox(
                     height: 54,
                     child: _stoneQueueRow(
@@ -3106,7 +3328,8 @@ class _GamePageState extends State<GamePage>
         selected != null &&
         legalDestinations(selected!).contains(i) &&
         phase == 1 &&
-        pendingRemoval == null;
+        pendingRemoval == null &&
+        (!isBluetoothMode || isMyTurnInBluetooth);
 
     final canRemovable = pendingRemoval != null &&
         value == 3 - pendingRemoval! &&

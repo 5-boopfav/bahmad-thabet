@@ -158,31 +158,52 @@ class BtBridge {
 
 class SoundFX {
   static final AudioPlayer _player = AudioPlayer();
+  static final ValueNotifier<bool> enabledNotifier = ValueNotifier<bool>(true);
+
+  static bool get isEnabled => enabledNotifier.value;
+
+  static Future<void> setEnabled(bool enabled) async {
+    enabledNotifier.value = enabled;
+    if (!enabled) {
+      try {
+        await _player.stop();
+      } catch (_) {}
+    }
+  }
 
   static Future<void> _playAsset(
     String assetPath,
     SystemSoundType fallback,
   ) async {
+    if (!isEnabled) {
+      try {
+        await _player.stop();
+      } catch (_) {}
+      return;
+    }
     try {
       await _player.stop();
+      if (!isEnabled) return;
       await _player.play(AssetSource(assetPath));
     } catch (_) {
-      SystemSound.play(fallback);
+      if (isEnabled) {
+        SystemSound.play(fallback);
+      }
     }
   }
 
-  static Future<void> playPlace(bool enabled) async {
-    if (!enabled) return;
+  static Future<void> playPlace([bool? enabled]) async {
+    if (!(enabled ?? isEnabled)) return;
     await _playAsset('sounds/place.wav', SystemSoundType.click);
   }
 
-  static Future<void> playMill(bool enabled) async {
-    if (!enabled) return;
+  static Future<void> playMill([bool? enabled]) async {
+    if (!(enabled ?? isEnabled)) return;
     await _playAsset('sounds/mill.wav', SystemSoundType.alert);
   }
 
-  static Future<void> playRemove(bool enabled) async {
-    if (!enabled) return;
+  static Future<void> playRemove([bool? enabled]) async {
+    if (!(enabled ?? isEnabled)) return;
     await _playAsset('sounds/remove.wav', SystemSoundType.click);
   }
 }
@@ -278,6 +299,7 @@ class _ThabetAppState extends State<ThabetApp> {
   @override
   void initState() {
     super.initState();
+    SoundFX.setEnabled(soundEnabled);
     _restoreSavedSettings();
   }
 
@@ -287,6 +309,11 @@ class _ThabetAppState extends State<ThabetApp> {
     final saved = Map<String, dynamic>.from(rawSaved);
     if (saved.isEmpty) return;
 
+    final nextSound =
+        saved['soundEnabled'] is bool ? saved['soundEnabled'] as bool : soundEnabled;
+    await SoundFX.setEnabled(nextSound);
+
+    if (!mounted) return;
     setState(() {
       final tIdx = saved['themeIndex'];
       if (tIdx is int && tIdx >= 0 && tIdx < boardThemes.length) {
@@ -296,9 +323,7 @@ class _ThabetAppState extends State<ThabetApp> {
       if (bIdx is int && bIdx >= 0 && bIdx < appBackgrounds.length) {
         backgroundIndex = bIdx;
       }
-      if (saved['soundEnabled'] is bool) {
-        soundEnabled = saved['soundEnabled'] as bool;
-      }
+      soundEnabled = nextSound;
       if (saved['vibrationEnabled'] is bool) {
         vibrationEnabled = saved['vibrationEnabled'] as bool;
       }
@@ -331,21 +356,21 @@ class _ThabetAppState extends State<ThabetApp> {
   }
 
   void sound() {
-    if (soundEnabled) {
+    if (soundEnabled && SoundFX.isEnabled) {
       SoundFX.playPlace(true);
     }
   }
 
   void playPlaceSound() {
-    SoundFX.playPlace(soundEnabled);
+    SoundFX.playPlace(soundEnabled && SoundFX.isEnabled);
   }
 
   void playMillSound() {
-    SoundFX.playMill(soundEnabled);
+    SoundFX.playMill(soundEnabled && SoundFX.isEnabled);
   }
 
   void playRemoveSound() {
-    SoundFX.playRemove(soundEnabled);
+    SoundFX.playRemove(soundEnabled && SoundFX.isEnabled);
   }
 
   void vibrate() {
@@ -355,6 +380,7 @@ class _ThabetAppState extends State<ThabetApp> {
   }
 
   void resetSettings() {
+    unawaited(SoundFX.setEnabled(true));
     setState(() {
       themeIndex = 0;
       backgroundIndex = 0;
@@ -399,9 +425,12 @@ class _ThabetAppState extends State<ThabetApp> {
         showLegalMoves: showLegalMoves,
         aiSpeed: aiSpeed,
         onSoundChanged: (v) {
+          unawaited(SoundFX.setEnabled(v));
           setState(() => soundEnabled = v);
           _persistSettings();
-          if (v) SoundFX.playPlace(true);
+          if (v) {
+            SoundFX.playPlace(true);
+          }
         },
         onVibrationChanged: (v) {
           setState(() => vibrationEnabled = v);
@@ -813,6 +842,9 @@ class HomePage extends StatelessWidget {
       backgroundColor: const Color(0xff2b2c2e),
       builder: (ctx) => StatefulBuilder(
         builder: (context, setSheet) {
+          bool localSound = soundEnabled;
+          bool localVibration = vibrationEnabled;
+          bool localLegal = showLegalMoves;
           AiSpeed localSpeed = aiSpeed;
           return SafeArea(
             child: SingleChildScrollView(
@@ -834,8 +866,13 @@ class HomePage extends StatelessWidget {
                       'الأصوات',
                       style: TextStyle(color: Colors.white),
                     ),
-                    value: soundEnabled,
+                    subtitle: Text(
+                      localSound ? 'الصوت مفعّل' : 'الصوت مغلق بالكامل',
+                      style: const TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                    value: localSound,
                     onChanged: (v) {
+                      localSound = v;
                       onSoundChanged(v);
                       setSheet(() {});
                     },
@@ -845,8 +882,9 @@ class HomePage extends StatelessWidget {
                       'الاهتزاز',
                       style: TextStyle(color: Colors.white),
                     ),
-                    value: vibrationEnabled,
+                    value: localVibration,
                     onChanged: (v) {
+                      localVibration = v;
                       onVibrationChanged(v);
                       setSheet(() {});
                     },
@@ -860,8 +898,9 @@ class HomePage extends StatelessWidget {
                       'إبراز النقاط الفارغة المتصلة عند اختيار حجر',
                       style: TextStyle(color: Colors.white60, fontSize: 12),
                     ),
-                    value: showLegalMoves,
+                    value: localLegal,
                     onChanged: (v) {
+                      localLegal = v;
                       onShowLegalMovesChanged(v);
                       setSheet(() {});
                     },
@@ -1013,6 +1052,10 @@ class HomePage extends StatelessWidget {
                     child: OutlinedButton.icon(
                       onPressed: () {
                         onResetSettings();
+                        localSound = true;
+                        localVibration = true;
+                        localLegal = true;
+                        localSpeed = AiSpeed.normal;
                         setSheet(() {});
                       },
                       icon: const Icon(Icons.restore),
@@ -1949,8 +1992,13 @@ class _GamePageState extends State<GamePage>
     return count;
   }
 
-  double _evaluateRotatorPotential(int p, {required bool includePlacementPrep}) {
+  // تكتيك 2 و3 و4: الخط المزدوج المتصل، الدوار / الثبّت المتحرك والمزدوج المتحرك، والتهديد المزدوج المتصل
+  double _evaluateRotatorAndForkPotential(
+    int p, {
+    required bool includePlacementPrep,
+  }) {
     double score = 0.0;
+    int reachableMillTargets = 0;
 
     for (int from = 0; from < 24; from++) {
       if (board[from] != p) continue;
@@ -1966,8 +2014,10 @@ class _GamePageState extends State<GamePage>
 
         if (makesNow) {
           millReadyNeighbors++;
-          score += 36.0;
+          reachableMillTargets++;
+          score += 38.0;
 
+          // تقييم الدوار / الثبّت المتحرك والمزدوج المتحرك عبر خط متصل
           for (final n2 in near[n]) {
             if (board[n2] == 0 && n2 != from) {
               board[n] = p;
@@ -1978,7 +2028,7 @@ class _GamePageState extends State<GamePage>
                   board[n2] = 0;
                   board[backTarget] = p;
                   if (hasMill(backTarget, p)) {
-                    score += 58.0;
+                    score += 62.0;
                   }
                   board[backTarget] = 0;
                 }
@@ -1990,11 +2040,17 @@ class _GamePageState extends State<GamePage>
       }
 
       if (millReadyNeighbors >= 1) {
-        score += 18.0 * millReadyNeighbors;
+        score += 20.0 * millReadyNeighbors;
       }
     }
 
+    // مكافأة إضافية للتهديد المزدوج / الشوكة المتصلة (أكثر من تهديد ثبّت متاح)
+    if (reachableMillTargets >= 2) {
+      score += 44.0 * (reachableMillTargets - 1);
+    }
+
     if (includePlacementPrep) {
+      int openMillLines = 0;
       for (final m in mills) {
         int own = 0;
         int empty = 0;
@@ -2008,7 +2064,8 @@ class _GamePageState extends State<GamePage>
           }
         }
         if (own == 2 && empty == 1 && emptyIdx != -1) {
-          score += 22.0;
+          openMillLines++;
+          score += 24.0;
           for (final adj in near[emptyIdx]) {
             if (board[adj] == 0) {
               score += 12.0;
@@ -2025,11 +2082,15 @@ class _GamePageState extends State<GamePage>
           }
         }
       }
+      if (openMillLines >= 2) {
+        score += 32.0;
+      }
     }
 
     return score;
   }
 
+  // تكتيك 6: تضييق المنافذ والمحاصرة عبر الخطوط المتصلة
   double _evaluateEncirclement(int aiPlayer) {
     final opp = 3 - aiPlayer;
     double score = 0.0;
@@ -2047,10 +2108,10 @@ class _GamePageState extends State<GamePage>
         oppMobility += freeAdj;
         if (freeAdj == 0) {
           trappedStones++;
-          score += 42.0;
+          score += 44.0;
         } else if (freeAdj == 1) {
           lowMobilityStones++;
-          score += 18.0;
+          score += 19.0;
         } else {
           score -= freeAdj * 4.5;
         }
@@ -2062,38 +2123,40 @@ class _GamePageState extends State<GamePage>
           if (board[n] == aiPlayer) touchesAi++;
         }
         if (touchesOpp > 0 && touchesAi > 0) {
-          score += touchesOpp * 9.0;
+          score += touchesOpp * 9.5;
         }
       }
     }
 
-    score += trappedStones * 25.0;
-    score += lowMobilityStones * 8.0;
-    score -= oppMobility * 3.0;
+    score += trappedStones * 26.0;
+    score += lowMobilityStones * 8.5;
+    score -= oppMobility * 3.2;
     return score;
   }
 
+  // تكتيك 1 و5 و8: الرص الذكي، المنع المباشر وقطع السلسلة، والهجوم والدفاع المتوازن
   double _evaluatePositionForPlacement(int candidateIndex) {
     double score = 0.0;
 
     if (hasMill(candidateIndex, 2)) {
-      score += 48.0;
+      score += 52.0;
     }
 
     board[candidateIndex] = 1;
     final oppMillHere = hasMill(candidateIndex, 1);
     board[candidateIndex] = 2;
     if (oppMillHere) {
-      score += 55.0;
+      score += 62.0;
     }
 
-    score += _countAlmostMillsFor(2) * 14.0;
-    score -= _countAlmostMillsFor(1) * 16.0;
+    score += _countAlmostMillsFor(2) * 15.0;
+    score -= _countAlmostMillsFor(1) * 18.0;
 
-    score += _evaluateRotatorPotential(2, includePlacementPrep: true);
-    score -= _evaluateRotatorPotential(1, includePlacementPrep: true) * 0.75;
+    score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true);
+    score -=
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 0.8;
 
-    score += _evaluateEncirclement(2) * 0.85;
+    score += _evaluateEncirclement(2) * 0.9;
 
     int freeNeighbors = 0;
     for (final n in near[candidateIndex]) {
@@ -2104,11 +2167,12 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
+  // تكتيك 1-8 أثناء التحريك
   double _evaluatePositionForMove(int from, int to) {
     double score = 0.0;
 
     if (hasMill(to, 2)) {
-      score += 120.0;
+      score += 125.0;
     }
 
     final oppMoves = _totalAvailableMovesFor(1);
@@ -2125,8 +2189,10 @@ class _GamePageState extends State<GamePage>
       score += 35.0;
     }
 
-    score += _evaluateRotatorPotential(2, includePlacementPrep: true) * 1.25;
-    score -= _evaluateRotatorPotential(1, includePlacementPrep: true) * 0.9;
+    score +=
+        _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) * 1.25;
+    score -=
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 0.95;
 
     score += _evaluateEncirclement(2) * 1.3;
 
@@ -2142,7 +2208,7 @@ class _GamePageState extends State<GamePage>
         board[on] = 0;
       }
     }
-    score -= oppImmediateMillThreats * 65.0;
+    score -= oppImmediateMillThreats * 70.0;
 
     score += _countCompletedMillsFor(2) * 20.0;
 
@@ -2326,7 +2392,7 @@ class _GamePageState extends State<GamePage>
             double oppVal = 0.0;
             if (hasMill(on, 1)) oppVal += 105.0;
             oppVal +=
-                _evaluateRotatorPotential(1, includePlacementPrep: false) *
+                _evaluateRotatorAndForkPotential(1, includePlacementPrep: false) *
                     0.85;
             if (oppVal > worstOppResponse) worstOppResponse = oppVal;
             board[oi] = 1;
@@ -2363,6 +2429,106 @@ class _GamePageState extends State<GamePage>
     _scheduleComputer();
   }
 
+  // تكتيك 7: الأكل الذكي لفتح وتأمين الثبّت
+  // - إزالة حجر الخصم الذي يمنع فتح ثبّت للكمبيوتر أو يهيئ ثبّت للكمبيوتر في بداية اللعب
+  // - إزالة حجر الخصم الذي سيصبح ثبّت للخصم إذا تُرك
+  double _scoreRemovalTarget(int idx, {required bool isEarlyGame}) {
+    double rScore = 0.0;
+
+    if (!hasMill(idx, 1)) {
+      rScore += 45.0;
+    } else {
+      rScore -= 25.0;
+    }
+
+    // 1. هل سيصبح هذا الحجر «ثبّت» للخصم إذا تُرك على الرقعة؟
+    bool wouldBecomeOpponentMill = false;
+    for (final m in mills) {
+      if (!m.contains(idx)) continue;
+      int own = 0;
+      int empty = 0;
+      for (final k in m) {
+        if (board[k] == 1) own++;
+        if (board[k] == 0) empty++;
+      }
+      if (own == 2 && empty == 1) {
+        rScore += 48.0;
+      } else if (own >= 1) {
+        rScore += 10.0 * own;
+      }
+    }
+
+    // فحص ما إذا كان الخصم يستطيع تحريك حجر متصل لإكمال «ثبّت» يعتمد على هذا الموقع أو يفتح منه «ثبّت»
+    for (int oi = 0; oi < 24; oi++) {
+      if (oi == idx || board[oi] != 1) continue;
+      for (final on in near[oi]) {
+        if (on == idx || board[on] != 0) continue;
+        board[oi] = 0;
+        board[on] = 1;
+        if (hasMill(on, 1)) {
+          wouldBecomeOpponentMill = true;
+          rScore += 54.0;
+        }
+        board[oi] = 1;
+        board[on] = 0;
+      }
+    }
+    if (wouldBecomeOpponentMill) {
+      rScore += 20.0;
+    }
+
+    // 2. هل يمنع هذا الحجر فتح «ثبّت» للكمبيوتر أو يعطل حركة/دوار يفتح «ثبّت» للكمبيوتر؟
+    board[idx] = 0;
+    int aiImmediateMillMovesAfter = 0;
+    int aiOpenLinesAfter = 0;
+
+    for (final m in mills) {
+      int aiCount = 0;
+      int emptyCount = 0;
+      int oppCount = 0;
+      for (final k in m) {
+        if (board[k] == 2) aiCount++;
+        if (board[k] == 0) emptyCount++;
+        if (board[k] == 1) oppCount++;
+      }
+      if (aiCount == 2 && emptyCount == 1 && oppCount == 0) {
+        aiOpenLinesAfter++;
+        rScore += isEarlyGame ? 65.0 : 42.0;
+      }
+    }
+
+    for (int from = 0; from < 24; from++) {
+      if (board[from] != 2) continue;
+      for (final to in near[from]) {
+        if (board[to] != 0) continue;
+        board[from] = 0;
+        board[to] = 2;
+        if (hasMill(to, 2)) {
+          aiImmediateMillMovesAfter++;
+          rScore += isEarlyGame ? 75.0 : 52.0;
+        }
+        board[from] = 2;
+        board[to] = 0;
+      }
+    }
+
+    // في بداية اللعب، تعزيز الإزالة التي تهيئ «ثبّت» مبكراً للكمبيوتر
+    if (isEarlyGame && (aiImmediateMillMovesAfter > 0 || aiOpenLinesAfter > 0)) {
+      rScore += 38.0;
+    }
+
+    // إعادة الحجر إلى مكانه الأصلي لتجنب أي أثر جانبي
+    board[idx] = 1;
+
+    int freeAdj = 0;
+    for (final n in near[idx]) {
+      if (board[n] == 0) freeAdj++;
+    }
+    rScore += freeAdj * 4.0;
+
+    return rScore;
+  }
+
   void _computerRemove() {
     final targets = <int>[];
     for (int i = 0; i < 24; i++) {
@@ -2375,6 +2541,7 @@ class _GamePageState extends State<GamePage>
     }
 
     int target = targets.first;
+    final bool isEarlyGame = initialRemovalPhase || history.length <= 26;
 
     if (widget.difficulty == 1) {
       target = targets.firstWhere(
@@ -2384,32 +2551,7 @@ class _GamePageState extends State<GamePage>
     } else {
       double bestRemoveScore = -double.infinity;
       for (final idx in targets) {
-        double rScore = 0.0;
-        if (!hasMill(idx, 1)) {
-          rScore += 45.0;
-        } else {
-          rScore -= 25.0;
-        }
-
-        for (final m in mills) {
-          if (m.contains(idx)) {
-            int own = 0;
-            int empty = 0;
-            for (final k in m) {
-              if (board[k] == 1) own++;
-              if (board[k] == 0) empty++;
-            }
-            if (own == 2 && empty == 1) rScore += 32.0;
-            if (own >= 1) rScore += 8.0 * own;
-          }
-        }
-
-        int freeAdj = 0;
-        for (final n in near[idx]) {
-          if (board[n] == 0) freeAdj++;
-        }
-        rScore += freeAdj * 4.0;
-
+        final rScore = _scoreRemovalTarget(idx, isEarlyGame: isEarlyGame);
         if (rScore > bestRemoveScore) {
           bestRemoveScore = rScore;
           target = idx;

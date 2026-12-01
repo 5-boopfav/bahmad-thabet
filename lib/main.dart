@@ -908,82 +908,76 @@ class HomePage extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Material(
-          color: enabled ? orangeSquareColor : const Color(0xff383a3c),
-          borderRadius: BorderRadius.circular(6),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: () => onChanged(true),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: enabled ? Colors.white : Colors.white24,
-                  width: enabled ? 1.5 : 1.0,
-                ),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onChanged(true),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            decoration: BoxDecoration(
+              color: enabled ? orangeSquareColor : const Color(0xff383a3c),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: enabled ? Colors.white : Colors.white24,
+                width: enabled ? 1.5 : 1.0,
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (enabled) ...[
-                    const Icon(
-                      Icons.check,
-                      size: 13,
-                      color: Colors.black87,
-                    ),
-                    const SizedBox(width: 3),
-                  ],
-                  Text(
-                    'ON',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: enabled ? Colors.black87 : Colors.white60,
-                    ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (enabled) ...[
+                  const Icon(
+                    Icons.check,
+                    size: 13,
+                    color: Colors.black87,
                   ),
+                  const SizedBox(width: 3),
                 ],
-              ),
+                Text(
+                  'ON',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: enabled ? Colors.black87 : Colors.white60,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
         const SizedBox(width: 6),
-        Material(
-          color: !enabled ? orangeSquareColor : const Color(0xff383a3c),
-          borderRadius: BorderRadius.circular(6),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: () => onChanged(false),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: !enabled ? Colors.white : Colors.white24,
-                  width: !enabled ? 1.5 : 1.0,
-                ),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onChanged(false),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            decoration: BoxDecoration(
+              color: !enabled ? orangeSquareColor : const Color(0xff383a3c),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: !enabled ? Colors.white : Colors.white24,
+                width: !enabled ? 1.5 : 1.0,
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (!enabled) ...[
-                    const Icon(
-                      Icons.check,
-                      size: 13,
-                      color: Colors.black87,
-                    ),
-                    const SizedBox(width: 3),
-                  ],
-                  Text(
-                    'OFF',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: !enabled ? Colors.black87 : Colors.white60,
-                    ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!enabled) ...[
+                  const Icon(
+                    Icons.check,
+                    size: 13,
+                    color: Colors.black87,
                   ),
+                  const SizedBox(width: 3),
                 ],
-              ),
+                Text(
+                  'OFF',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: !enabled ? Colors.black87 : Colors.white60,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -1085,54 +1079,51 @@ class HomePage extends StatelessWidget {
                         Expanded(
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Material(
-                              color: aiSpeed == entry.$1
-                                  ? const Color(0xfff59e0b)
-                                  : const Color(0xff383a3c),
-                              borderRadius: BorderRadius.circular(10),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: () {
-                                  onAiSpeedChanged(entry.$1);
-                                  setSheet(() {});
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 10,
-                                    horizontal: 8,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                onAiSpeedChanged(entry.$1);
+                                setSheet(() {});
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 10,
+                                  horizontal: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: aiSpeed == entry.$1
+                                      ? const Color(0xfff59e0b)
+                                      : const Color(0xff383a3c),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: aiSpeed == entry.$1
+                                        ? Colors.white
+                                        : Colors.white24,
+                                    width: aiSpeed == entry.$1 ? 1.6 : 1,
                                   ),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: aiSpeed == entry.$1
-                                          ? Colors.white
-                                          : Colors.white24,
-                                      width: aiSpeed == entry.$1 ? 1.6 : 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      if (aiSpeed == entry.$1) ...[
-                                        const Icon(
-                                          Icons.check,
-                                          size: 15,
-                                          color: Colors.black87,
-                                        ),
-                                        const SizedBox(width: 4),
-                                      ],
-                                      Text(
-                                        entry.$2,
-                                        style: TextStyle(
-                                          color: aiSpeed == entry.$1
-                                              ? Colors.black87
-                                              : Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 13,
-                                        ),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    if (aiSpeed == entry.$1) ...[
+                                      const Icon(
+                                        Icons.check,
+                                        size: 15,
+                                        color: Colors.black87,
                                       ),
+                                      const SizedBox(width: 4),
                                     ],
-                                  ),
+                                    Text(
+                                      entry.$2,
+                                      style: TextStyle(
+                                        color: aiSpeed == entry.$1
+                                            ? Colors.black87
+                                            : Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -1152,63 +1143,56 @@ class HomePage extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  SizedBox(
-                    height: 44,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: boardThemes.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (context, i) {
-                        final selectedTheme = themeIndex == i;
-                        return Material(
-                          color: boardThemes[i].wood,
-                          borderRadius: BorderRadius.circular(12),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () {
-                              onThemeChanged(i);
-                              setSheet(() {});
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: selectedTheme
-                                      ? Colors.white
-                                      : boardThemes[i].lines,
-                                  width: selectedTheme ? 2.5 : 1,
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (selectedTheme) ...[
-                                    Icon(
-                                      Icons.check_circle,
-                                      size: 16,
-                                      color: boardThemes[i].lines,
-                                    ),
-                                    const SizedBox(width: 4),
-                                  ],
-                                  Text(
-                                    boardThemes[i].name,
-                                    style: TextStyle(
-                                      color: boardThemes[i].lines,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (int i = 0; i < boardThemes.length; i++)
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            onThemeChanged(i);
+                            setSheet(() {});
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: boardThemes[i].wood,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: themeIndex == i
+                                    ? Colors.white
+                                    : boardThemes[i].lines,
+                                width: themeIndex == i ? 2.5 : 1,
                               ),
                             ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (themeIndex == i) ...[
+                                  Icon(
+                                    Icons.check_circle,
+                                    size: 16,
+                                    color: boardThemes[i].lines,
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Text(
+                                  boardThemes[i].name,
+                                  style: TextStyle(
+                                    color: boardThemes[i].lines,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        );
-                      },
-                    ),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 14),
                   const Align(
@@ -1235,37 +1219,34 @@ class HomePage extends StatelessWidget {
                                   appBackgrounds[i],
                                 ) ==
                                 Brightness.light;
-                        return Material(
-                          color: appBackgrounds[i],
-                          shape: const CircleBorder(),
-                          child: InkWell(
-                            customBorder: const CircleBorder(),
-                            onTap: () {
-                              onBackgroundChanged(i);
-                              setSheet(() {});
-                            },
-                            child: Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: isSelectedBg
-                                      ? const Color(0xfff59e0b)
-                                      : Colors.white38,
-                                  width: isSelectedBg ? 3 : 1.2,
-                                ),
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            onBackgroundChanged(i);
+                            setSheet(() {});
+                          },
+                          child: Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: appBackgrounds[i],
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: isSelectedBg
+                                    ? const Color(0xfff59e0b)
+                                    : Colors.white38,
+                                width: isSelectedBg ? 3 : 1.2,
                               ),
-                              child: isSelectedBg
-                                  ? Icon(
-                                      Icons.check,
-                                      color: bgIsLight
-                                          ? Colors.black87
-                                          : Colors.white,
-                                      size: 22,
-                                    )
-                                  : null,
                             ),
+                            child: isSelectedBg
+                                ? Icon(
+                                    Icons.check,
+                                    color: bgIsLight
+                                        ? Colors.black87
+                                        : Colors.white,
+                                    size: 22,
+                                  )
+                                : null,
                           ),
                         );
                       },

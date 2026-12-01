@@ -919,17 +919,30 @@ class HomePage extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(
-                  color: enabled ? orangeSquareColor : Colors.white24,
-                  width: 1.2,
+                  color: enabled ? Colors.white : Colors.white24,
+                  width: enabled ? 1.5 : 1.0,
                 ),
               ),
-              child: Text(
-                'ON',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: enabled ? Colors.black87 : Colors.white60,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (enabled) ...[
+                    const Icon(
+                      Icons.check,
+                      size: 13,
+                      color: Colors.black87,
+                    ),
+                    const SizedBox(width: 3),
+                  ],
+                  Text(
+                    'ON',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: enabled ? Colors.black87 : Colors.white60,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -946,17 +959,30 @@ class HomePage extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(
-                  color: !enabled ? orangeSquareColor : Colors.white24,
-                  width: 1.2,
+                  color: !enabled ? Colors.white : Colors.white24,
+                  width: !enabled ? 1.5 : 1.0,
                 ),
               ),
-              child: Text(
-                'OFF',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: !enabled ? Colors.black87 : Colors.white60,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!enabled) ...[
+                    const Icon(
+                      Icons.check,
+                      size: 13,
+                      color: Colors.black87,
+                    ),
+                    const SizedBox(width: 3),
+                  ],
+                  Text(
+                    'OFF',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: !enabled ? Colors.black87 : Colors.white60,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

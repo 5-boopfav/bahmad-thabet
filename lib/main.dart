@@ -894,6 +894,31 @@ class HomePage extends StatelessWidget {
     );
   }
 
+  Widget _modeBadge(bool enabled) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: enabled
+            ? Colors.green.withOpacity(.18)
+            : Colors.redAccent.withOpacity(.18),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: enabled
+              ? Colors.greenAccent.withOpacity(.6)
+              : Colors.redAccent.withOpacity(.6),
+        ),
+      ),
+      child: Text(
+        enabled ? 'تشغيل (ON)' : 'إيقاف (OFF)',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.bold,
+          color: enabled ? Colors.greenAccent : Colors.redAccent,
+        ),
+      ),
+    );
+  }
+
   void _settings(BuildContext context) {
     showModalBottomSheet(
       context: context,
@@ -918,12 +943,18 @@ class HomePage extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   SwitchListTile(
-                    title: const Text(
-                      'الأصوات',
-                      style: TextStyle(color: Colors.white),
+                    title: Row(
+                      children: [
+                        const Text(
+                          'الأصوات',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                        const SizedBox(width: 8),
+                        _modeBadge(soundEnabled),
+                      ],
                     ),
                     subtitle: Text(
-                      soundEnabled ? 'الصوت مفعّل' : 'الصوت مغلق بالكامل',
+                      soundEnabled ? 'تشغيل (ON)' : 'إيقاف (OFF)',
                       style: const TextStyle(color: Colors.white60, fontSize: 12),
                     ),
                     activeTrackColor: theme.accent,
@@ -934,12 +965,18 @@ class HomePage extends StatelessWidget {
                     },
                   ),
                   SwitchListTile(
-                    title: const Text(
-                      'الاهتزاز',
-                      style: TextStyle(color: Colors.white),
+                    title: Row(
+                      children: [
+                        const Text(
+                          'الاهتزاز',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                        const SizedBox(width: 8),
+                        _modeBadge(vibrationEnabled),
+                      ],
                     ),
                     subtitle: Text(
-                      vibrationEnabled ? 'الاهتزاز مفعّل' : 'الاهتزاز مغلق',
+                      vibrationEnabled ? 'تشغيل (ON)' : 'إيقاف (OFF)',
                       style: const TextStyle(color: Colors.white60, fontSize: 12),
                     ),
                     activeTrackColor: theme.accent,
@@ -950,12 +987,18 @@ class HomePage extends StatelessWidget {
                     },
                   ),
                   SwitchListTile(
-                    title: const Text(
-                      'إظهار الحركات المتاحة',
-                      style: TextStyle(color: Colors.white),
+                    title: Row(
+                      children: [
+                        const Text(
+                          'إظهار الحركات المتاحة',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                        const SizedBox(width: 8),
+                        _modeBadge(showLegalMoves),
+                      ],
                     ),
-                    subtitle: const Text(
-                      'إبراز النقاط الفارغة المتصلة عند اختيار حجر',
+                    subtitle: Text(
+                      showLegalMoves ? 'تشغيل (ON)' : 'إيقاف (OFF)',
                       style: const TextStyle(color: Colors.white60, fontSize: 12),
                     ),
                     activeTrackColor: theme.accent,
@@ -1053,7 +1096,7 @@ class HomePage extends StatelessWidget {
                                 if (selectedTheme) ...[
                                   Icon(
                                     Icons.check_circle,
-                                    size: 15,
+                                    size: 16,
                                     color: boardThemes[i].lines,
                                   ),
                                   const SizedBox(width: 4),

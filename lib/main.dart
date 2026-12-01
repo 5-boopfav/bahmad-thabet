@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
@@ -16,24 +17,63 @@ class PrefsStore {
   static const MethodChannel _channel =
       MethodChannel('com.bahmad.thabet/bluetooth');
 
+  static Map<String, dynamic> _memoryCache = <String, dynamic>{};
+
+  static Future<File?> _fallbackFile() async {
+    try {
+      final dir = Directory.systemTemp;
+      return File('${dir.path}/bahmad_thabet_prefs.json');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<dynamic> load() async {
     try {
       final raw = await _channel
           .invokeMethod<String>('loadPrefs')
-          .timeout(const Duration(seconds: 3));
+          .timeout(const Duration(seconds: 2));
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
-        if (decoded is Map) return decoded;
+        if (decoded is Map) {
+          _memoryCache = Map<String, dynamic>.from(decoded);
+          return _memoryCache;
+        }
       }
     } catch (_) {}
-    return <String, dynamic>{};
+
+    try {
+      final file = await _fallbackFile();
+      if (file != null && await file.exists()) {
+        final content = await file.readAsString();
+        if (content.isNotEmpty) {
+          final decoded = jsonDecode(content);
+          if (decoded is Map) {
+            _memoryCache = Map<String, dynamic>.from(decoded);
+            return _memoryCache;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return _memoryCache;
   }
 
   static Future<void> save(Map<String, dynamic> data) async {
+    _memoryCache = Map<String, dynamic>.from(data);
+    final encoded = jsonEncode(data);
+
     try {
       await _channel
-          .invokeMethod('savePrefs', {'json': jsonEncode(data)})
-          .timeout(const Duration(seconds: 3));
+          .invokeMethod('savePrefs', {'json': encoded})
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
+
+    try {
+      final file = await _fallbackFile();
+      if (file != null) {
+        await file.writeAsString(encoded, flush: true);
+      }
     } catch (_) {}
   }
 }
@@ -293,6 +333,8 @@ class _ThabetAppState extends State<ThabetApp> {
   bool showLegalMoves = true;
   AiSpeed aiSpeed = AiSpeed.normal;
 
+  StateSetter? _settingsSheetSetter;
+
   BoardTheme get theme => boardThemes[themeIndex];
   Color get appBackground => appBackgrounds[backgroundIndex];
 
@@ -303,43 +345,50 @@ class _ThabetAppState extends State<ThabetApp> {
     _restoreSavedSettings();
   }
 
+  void _refreshAll() {
+    if (mounted) {
+      setState(() {});
+    }
+    _settingsSheetSetter?.call(() {});
+  }
+
   Future<void> _restoreSavedSettings() async {
     final rawSaved = await PrefsStore.load();
     if (!mounted || rawSaved is! Map) return;
     final saved = Map<String, dynamic>.from(rawSaved);
     if (saved.isEmpty) return;
 
-    final nextSound =
-        saved['soundEnabled'] is bool ? saved['soundEnabled'] as bool : soundEnabled;
+    final nextSound = saved['soundEnabled'] is bool
+        ? saved['soundEnabled'] as bool
+        : soundEnabled;
     await SoundFX.setEnabled(nextSound);
 
     if (!mounted) return;
-    setState(() {
-      final tIdx = saved['themeIndex'];
-      if (tIdx is int && tIdx >= 0 && tIdx < boardThemes.length) {
-        themeIndex = tIdx;
-      }
-      final bIdx = saved['backgroundIndex'];
-      if (bIdx is int && bIdx >= 0 && bIdx < appBackgrounds.length) {
-        backgroundIndex = bIdx;
-      }
-      soundEnabled = nextSound;
-      if (saved['vibrationEnabled'] is bool) {
-        vibrationEnabled = saved['vibrationEnabled'] as bool;
-      }
-      if (saved['showLegalMoves'] is bool) {
-        showLegalMoves = saved['showLegalMoves'] as bool;
-      }
-      final speedName = saved['aiSpeed'];
-      if (speedName is String) {
-        for (final s in AiSpeed.values) {
-          if (s.name == speedName) {
-            aiSpeed = s;
-            break;
-          }
+    final tIdx = saved['themeIndex'];
+    if (tIdx is int && tIdx >= 0 && tIdx < boardThemes.length) {
+      themeIndex = tIdx;
+    }
+    final bIdx = saved['backgroundIndex'];
+    if (bIdx is int && bIdx >= 0 && bIdx < appBackgrounds.length) {
+      backgroundIndex = bIdx;
+    }
+    soundEnabled = nextSound;
+    if (saved['vibrationEnabled'] is bool) {
+      vibrationEnabled = saved['vibrationEnabled'] as bool;
+    }
+    if (saved['showLegalMoves'] is bool) {
+      showLegalMoves = saved['showLegalMoves'] as bool;
+    }
+    final speedName = saved['aiSpeed'];
+    if (speedName is String) {
+      for (final s in AiSpeed.values) {
+        if (s.name == speedName) {
+          aiSpeed = s;
+          break;
         }
       }
-    });
+    }
+    _refreshAll();
   }
 
   void _persistSettings() {
@@ -381,15 +430,14 @@ class _ThabetAppState extends State<ThabetApp> {
 
   void resetSettings() {
     unawaited(SoundFX.setEnabled(true));
-    setState(() {
-      themeIndex = 0;
-      backgroundIndex = 0;
-      soundEnabled = true;
-      vibrationEnabled = true;
-      showLegalMoves = true;
-      aiSpeed = AiSpeed.normal;
-    });
+    themeIndex = 0;
+    backgroundIndex = 0;
+    soundEnabled = true;
+    vibrationEnabled = true;
+    showLegalMoves = true;
+    aiSpeed = AiSpeed.normal;
     _persistSettings();
+    _refreshAll();
   }
 
   @override
@@ -413,12 +461,14 @@ class _ThabetAppState extends State<ThabetApp> {
         appBackground: appBackground,
         backgroundIndex: backgroundIndex,
         onThemeChanged: (v) {
-          setState(() => themeIndex = v);
+          themeIndex = v;
           _persistSettings();
+          _refreshAll();
         },
         onBackgroundChanged: (v) {
-          setState(() => backgroundIndex = v);
+          backgroundIndex = v;
           _persistSettings();
+          _refreshAll();
         },
         soundEnabled: soundEnabled,
         vibrationEnabled: vibrationEnabled,
@@ -426,24 +476,28 @@ class _ThabetAppState extends State<ThabetApp> {
         aiSpeed: aiSpeed,
         onSoundChanged: (v) {
           unawaited(SoundFX.setEnabled(v));
-          setState(() => soundEnabled = v);
+          soundEnabled = v;
           _persistSettings();
+          _refreshAll();
           if (v) {
             SoundFX.playPlace(true);
           }
         },
         onVibrationChanged: (v) {
-          setState(() => vibrationEnabled = v);
+          vibrationEnabled = v;
           _persistSettings();
+          _refreshAll();
           if (v) HapticFeedback.selectionClick();
         },
         onShowLegalMovesChanged: (v) {
-          setState(() => showLegalMoves = v);
+          showLegalMoves = v;
           _persistSettings();
+          _refreshAll();
         },
         onAiSpeedChanged: (v) {
-          setState(() => aiSpeed = v);
+          aiSpeed = v;
           _persistSettings();
+          _refreshAll();
         },
         onResetSettings: resetSettings,
         sound: sound,
@@ -451,6 +505,9 @@ class _ThabetAppState extends State<ThabetApp> {
         playMillSound: playMillSound,
         playRemoveSound: playRemoveSound,
         vibrate: vibrate,
+        registerSettingsSheetSetter: (setter) {
+          _settingsSheetSetter = setter;
+        },
       ),
     );
   }
@@ -481,6 +538,7 @@ class HomePage extends StatelessWidget {
   final VoidCallback playMillSound;
   final VoidCallback playRemoveSound;
   final VoidCallback vibrate;
+  final ValueChanged<StateSetter?>? registerSettingsSheetSetter;
 
   const HomePage({
     super.key,
@@ -504,6 +562,7 @@ class HomePage extends StatelessWidget {
     required this.playMillSound,
     required this.playRemoveSound,
     required this.vibrate,
+    this.registerSettingsSheetSetter,
   });
 
   bool get isDark =>
@@ -842,10 +901,7 @@ class HomePage extends StatelessWidget {
       backgroundColor: const Color(0xff2b2c2e),
       builder: (ctx) => StatefulBuilder(
         builder: (context, setSheet) {
-          bool localSound = soundEnabled;
-          bool localVibration = vibrationEnabled;
-          bool localLegal = showLegalMoves;
-          AiSpeed localSpeed = aiSpeed;
+          registerSettingsSheetSetter?.call(setSheet);
           return SafeArea(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
@@ -867,12 +923,12 @@ class HomePage extends StatelessWidget {
                       style: TextStyle(color: Colors.white),
                     ),
                     subtitle: Text(
-                      localSound ? 'الصوت مفعّل' : 'الصوت مغلق بالكامل',
+                      soundEnabled ? 'الصوت مفعّل' : 'الصوت مغلق بالكامل',
                       style: const TextStyle(color: Colors.white60, fontSize: 12),
                     ),
-                    value: localSound,
+                    activeTrackColor: theme.accent,
+                    value: soundEnabled,
                     onChanged: (v) {
-                      localSound = v;
                       onSoundChanged(v);
                       setSheet(() {});
                     },
@@ -882,9 +938,13 @@ class HomePage extends StatelessWidget {
                       'الاهتزاز',
                       style: TextStyle(color: Colors.white),
                     ),
-                    value: localVibration,
+                    subtitle: Text(
+                      vibrationEnabled ? 'الاهتزاز مفعّل' : 'الاهتزاز مغلق',
+                      style: const TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                    activeTrackColor: theme.accent,
+                    value: vibrationEnabled,
                     onChanged: (v) {
-                      localVibration = v;
                       onVibrationChanged(v);
                       setSheet(() {});
                     },
@@ -896,11 +956,11 @@ class HomePage extends StatelessWidget {
                     ),
                     subtitle: const Text(
                       'إبراز النقاط الفارغة المتصلة عند اختيار حجر',
-                      style: TextStyle(color: Colors.white60, fontSize: 12),
+                      style: const TextStyle(color: Colors.white60, fontSize: 12),
                     ),
-                    value: localLegal,
+                    activeTrackColor: theme.accent,
+                    value: showLegalMoves,
                     onChanged: (v) {
-                      localLegal = v;
                       onShowLegalMovesChanged(v);
                       setSheet(() {});
                     },
@@ -929,17 +989,16 @@ class HomePage extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 4),
                             child: ChoiceChip(
                               label: Center(child: Text(entry.$2)),
-                              selected: localSpeed == entry.$1,
+                              selected: aiSpeed == entry.$1,
                               selectedColor: theme.accent,
                               labelStyle: TextStyle(
-                                color: localSpeed == entry.$1
+                                color: aiSpeed == entry.$1
                                     ? Colors.black87
                                     : Colors.white,
                                 fontWeight: FontWeight.bold,
                               ),
                               backgroundColor: const Color(0xff383a3c),
                               onSelected: (_) {
-                                localSpeed = entry.$1;
                                 onAiSpeedChanged(entry.$1);
                                 setSheet(() {});
                               },
@@ -988,15 +1047,26 @@ class HomePage extends StatelessWidget {
                                 width: selectedTheme ? 2.5 : 1,
                               ),
                             ),
-                            child: Center(
-                              child: Text(
-                                boardThemes[i].name,
-                                style: TextStyle(
-                                  color: boardThemes[i].lines,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (selectedTheme) ...[
+                                  Icon(
+                                    Icons.check_circle,
+                                    size: 15,
+                                    color: boardThemes[i].lines,
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Text(
+                                  boardThemes[i].name,
+                                  style: TextStyle(
+                                    color: boardThemes[i].lines,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
                           ),
                         );
@@ -1052,10 +1122,6 @@ class HomePage extends StatelessWidget {
                     child: OutlinedButton.icon(
                       onPressed: () {
                         onResetSettings();
-                        localSound = true;
-                        localVibration = true;
-                        localLegal = true;
-                        localSpeed = AiSpeed.normal;
                         setSheet(() {});
                       },
                       icon: const Icon(Icons.restore),
@@ -1072,7 +1138,9 @@ class HomePage extends StatelessWidget {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      registerSettingsSheetSetter?.call(null);
+    });
   }
 
   void rules(BuildContext context) {
@@ -1992,7 +2060,6 @@ class _GamePageState extends State<GamePage>
     return count;
   }
 
-  // تكتيك 2 و3 و4: الخط المزدوج المتصل، الدوار / الثبّت المتحرك والمزدوج المتحرك، والتهديد المزدوج المتصل
   double _evaluateRotatorAndForkPotential(
     int p, {
     required bool includePlacementPrep,
@@ -2017,7 +2084,6 @@ class _GamePageState extends State<GamePage>
           reachableMillTargets++;
           score += 38.0;
 
-          // تقييم الدوار / الثبّت المتحرك والمزدوج المتحرك عبر خط متصل
           for (final n2 in near[n]) {
             if (board[n2] == 0 && n2 != from) {
               board[n] = p;
@@ -2044,7 +2110,6 @@ class _GamePageState extends State<GamePage>
       }
     }
 
-    // مكافأة إضافية للتهديد المزدوج / الشوكة المتصلة (أكثر من تهديد ثبّت متاح)
     if (reachableMillTargets >= 2) {
       score += 44.0 * (reachableMillTargets - 1);
     }
@@ -2090,7 +2155,6 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
-  // تكتيك 6: تضييق المنافذ والمحاصرة عبر الخطوط المتصلة
   double _evaluateEncirclement(int aiPlayer) {
     final opp = 3 - aiPlayer;
     double score = 0.0;
@@ -2134,7 +2198,6 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
-  // تكتيك 1 و5 و8: الرص الذكي، المنع المباشر وقطع السلسلة، والهجوم والدفاع المتوازن
   double _evaluatePositionForPlacement(int candidateIndex) {
     double score = 0.0;
 
@@ -2167,7 +2230,6 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
-  // تكتيك 1-8 أثناء التحريك
   double _evaluatePositionForMove(int from, int to) {
     double score = 0.0;
 
@@ -2429,9 +2491,6 @@ class _GamePageState extends State<GamePage>
     _scheduleComputer();
   }
 
-  // تكتيك 7: الأكل الذكي لفتح وتأمين الثبّت
-  // - إزالة حجر الخصم الذي يمنع فتح ثبّت للكمبيوتر أو يهيئ ثبّت للكمبيوتر في بداية اللعب
-  // - إزالة حجر الخصم الذي سيصبح ثبّت للخصم إذا تُرك
   double _scoreRemovalTarget(int idx, {required bool isEarlyGame}) {
     double rScore = 0.0;
 
@@ -2441,7 +2500,6 @@ class _GamePageState extends State<GamePage>
       rScore -= 25.0;
     }
 
-    // 1. هل سيصبح هذا الحجر «ثبّت» للخصم إذا تُرك على الرقعة؟
     bool wouldBecomeOpponentMill = false;
     for (final m in mills) {
       if (!m.contains(idx)) continue;
@@ -2458,7 +2516,6 @@ class _GamePageState extends State<GamePage>
       }
     }
 
-    // فحص ما إذا كان الخصم يستطيع تحريك حجر متصل لإكمال «ثبّت» يعتمد على هذا الموقع أو يفتح منه «ثبّت»
     for (int oi = 0; oi < 24; oi++) {
       if (oi == idx || board[oi] != 1) continue;
       for (final on in near[oi]) {
@@ -2477,7 +2534,6 @@ class _GamePageState extends State<GamePage>
       rScore += 20.0;
     }
 
-    // 2. هل يمنع هذا الحجر فتح «ثبّت» للكمبيوتر أو يعطل حركة/دوار يفتح «ثبّت» للكمبيوتر؟
     board[idx] = 0;
     int aiImmediateMillMovesAfter = 0;
     int aiOpenLinesAfter = 0;
@@ -2512,12 +2568,10 @@ class _GamePageState extends State<GamePage>
       }
     }
 
-    // في بداية اللعب، تعزيز الإزالة التي تهيئ «ثبّت» مبكراً للكمبيوتر
     if (isEarlyGame && (aiImmediateMillMovesAfter > 0 || aiOpenLinesAfter > 0)) {
       rScore += 38.0;
     }
 
-    // إعادة الحجر إلى مكانه الأصلي لتجنب أي أثر جانبي
     board[idx] = 1;
 
     int freeAdj = 0;

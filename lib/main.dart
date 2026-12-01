@@ -894,27 +894,98 @@ class HomePage extends StatelessWidget {
     );
   }
 
-  Widget _modeBadge(bool enabled) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: enabled
-            ? Colors.green.withOpacity(.18)
-            : Colors.redAccent.withOpacity(.18),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: enabled
-              ? Colors.greenAccent.withOpacity(.6)
-              : Colors.redAccent.withOpacity(.6),
+  Widget _interactiveOnOffBox({
+    required bool enabled,
+    required ValueChanged<bool> onChanged,
+  }) {
+    const orangeSquareColor = Color(0xfff59e0b);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Material(
+          color: enabled ? orangeSquareColor : const Color(0xff383a3c),
+          borderRadius: BorderRadius.circular(6),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => onChanged(true),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: enabled ? orangeSquareColor : Colors.white24,
+                  width: 1.2,
+                ),
+              ),
+              child: Text(
+                'ON',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: enabled ? Colors.black87 : Colors.white60,
+                ),
+              ),
+            ),
+          ),
         ),
-      ),
-      child: Text(
-        enabled ? 'تشغيل (ON)' : 'إيقاف (OFF)',
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.bold,
-          color: enabled ? Colors.greenAccent : Colors.redAccent,
+        const SizedBox(width: 6),
+        Material(
+          color: !enabled ? orangeSquareColor : const Color(0xff383a3c),
+          borderRadius: BorderRadius.circular(6),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => onChanged(false),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: !enabled ? orangeSquareColor : Colors.white24,
+                  width: 1.2,
+                ),
+              ),
+              child: Text(
+                'OFF',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: !enabled ? Colors.black87 : Colors.white60,
+                ),
+              ),
+            ),
+          ),
         ),
+      ],
+    );
+  }
+
+  Widget _toggleSettingRow({
+    required String title,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+    required StateSetter setSheet,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          _interactiveOnOffBox(
+            enabled: value,
+            onChanged: (next) {
+              onChanged(next);
+              setSheet(() {});
+            },
+          ),
+        ],
       ),
     );
   }
@@ -941,72 +1012,24 @@ class HomePage extends StatelessWidget {
                       color: Colors.white,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    title: Row(
-                      children: [
-                        const Text(
-                          'الأصوات',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                        const SizedBox(width: 8),
-                        _modeBadge(soundEnabled),
-                      ],
-                    ),
-                    subtitle: Text(
-                      soundEnabled ? 'تشغيل (ON)' : 'إيقاف (OFF)',
-                      style: const TextStyle(color: Colors.white60, fontSize: 12),
-                    ),
-                    activeTrackColor: theme.accent,
+                  const SizedBox(height: 12),
+                  _toggleSettingRow(
+                    title: 'الأصوات',
                     value: soundEnabled,
-                    onChanged: (v) {
-                      onSoundChanged(v);
-                      setSheet(() {});
-                    },
+                    onChanged: onSoundChanged,
+                    setSheet: setSheet,
                   ),
-                  SwitchListTile(
-                    title: Row(
-                      children: [
-                        const Text(
-                          'الاهتزاز',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                        const SizedBox(width: 8),
-                        _modeBadge(vibrationEnabled),
-                      ],
-                    ),
-                    subtitle: Text(
-                      vibrationEnabled ? 'تشغيل (ON)' : 'إيقاف (OFF)',
-                      style: const TextStyle(color: Colors.white60, fontSize: 12),
-                    ),
-                    activeTrackColor: theme.accent,
+                  _toggleSettingRow(
+                    title: 'الاهتزاز',
                     value: vibrationEnabled,
-                    onChanged: (v) {
-                      onVibrationChanged(v);
-                      setSheet(() {});
-                    },
+                    onChanged: onVibrationChanged,
+                    setSheet: setSheet,
                   ),
-                  SwitchListTile(
-                    title: Row(
-                      children: [
-                        const Text(
-                          'إظهار الحركات المتاحة',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                        const SizedBox(width: 8),
-                        _modeBadge(showLegalMoves),
-                      ],
-                    ),
-                    subtitle: Text(
-                      showLegalMoves ? 'تشغيل (ON)' : 'إيقاف (OFF)',
-                      style: const TextStyle(color: Colors.white60, fontSize: 12),
-                    ),
-                    activeTrackColor: theme.accent,
+                  _toggleSettingRow(
+                    title: 'إظهار الحركات المتاحة',
                     value: showLegalMoves,
-                    onChanged: (v) {
-                      onShowLegalMovesChanged(v);
-                      setSheet(() {});
-                    },
+                    onChanged: onShowLegalMovesChanged,
+                    setSheet: setSheet,
                   ),
                   const Divider(color: Colors.white24),
                   const Align(

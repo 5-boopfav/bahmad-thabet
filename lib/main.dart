@@ -16,17 +16,17 @@ class PrefsStore {
   static const MethodChannel _channel =
       MethodChannel('com.bahmad.thabet/bluetooth');
 
-  static Future> load() async {
+  static Future<dynamic> load() async {
     try {
       final raw = await _channel
           .invokeMethod<String>('loadPrefs')
           .timeout(const Duration(seconds: 3));
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
-        if (decoded is Map<String, dynamic>) return decoded;
+        if (decoded is Map) return decoded;
       }
     } catch (_) {}
-    return {};
+    return <String, dynamic>{};
   }
 
   static Future<void> save(Map<String, dynamic> data) async {
@@ -282,8 +282,10 @@ class _ThabetAppState extends State<ThabetApp> {
   }
 
   Future<void> _restoreSavedSettings() async {
-    final saved = await PrefsStore.load();
-    if (!mounted || saved.isEmpty) return;
+    final rawSaved = await PrefsStore.load();
+    if (!mounted || rawSaved is! Map) return;
+    final saved = Map<String, dynamic>.from(rawSaved);
+    if (saved.isEmpty) return;
 
     setState(() {
       final tIdx = saved['themeIndex'];

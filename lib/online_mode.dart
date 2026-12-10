@@ -41,7 +41,10 @@ class OnlineRoomService {
         return null;
       }
       final decoded = jsonDecode(body);
-      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      return null;
     } catch (_) {
       return null;
     } finally {
@@ -49,11 +52,17 @@ class OnlineRoomService {
     }
   }
 
-  static Future<bool> _patchRoom(String code, Map<String, dynamic> data) async {
+  static Future<bool> _writeRoom(
+    String code,
+    Map<String, dynamic> data, {
+    bool replaceAll = false,
+  }) async {
     if (!isConfigured) return false;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
     try {
-      final req = await client.patchUrl(_roomUri(code));
+      final req = replaceAll
+          ? await client.putUrl(_roomUri(code))
+          : await client.patchUrl(_roomUri(code));
       req.headers.contentType = ContentType.json;
       req.write(jsonEncode(data));
       final resp = await req.close().timeout(const Duration(seconds: 8));
@@ -72,7 +81,7 @@ class OnlineRoomService {
     required String hostName,
   }) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    return _patchRoom(code, {
+    final payload = <String, dynamic>{
       'code': code.toUpperCase(),
       'hostPlayer': hostPlayer,
       'hostName': hostName,
@@ -83,7 +92,8 @@ class OnlineRoomService {
       'updatedAt': now,
       'seq': 0,
       'lastEvent': null,
-    });
+    };
+    return _writeRoom(code, payload, replaceAll: true);
   }
 
   static Future?> joinRoom({
@@ -93,14 +103,14 @@ class OnlineRoomService {
     final room = await fetchRoom(code);
     if (room == null) return null;
     final hostPlayer = (room['hostPlayer'] == 2) ? 2 : 1;
-    final ok = await _patchRoom(code, {
+    final ok = await _writeRoom(code, {
       'guestJoined': true,
       'guestName': guestName,
       'status': 'playing',
       'updatedAt': DateTime.now().millisecondsSinceEpoch,
     });
     if (!ok) return null;
-    return {
+    return <String, dynamic>{
       'guestPlayer': 3 - hostPlayer,
       'hostName': (room['hostName'] ?? 'اللاعب الأول').toString(),
     };
@@ -112,14 +122,18 @@ class OnlineRoomService {
     required Map<String, dynamic> eventPayload,
   }) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    return _patchRoom(code, {
+    return _writeRoom(code, {
       'seq': nextSeq,
       'updatedAt': now,
-      'lastEvent': {'seq': nextSeq, 'at': now, 'data': eventPayload},
+      'lastEvent': <String, dynamic>{
+        'seq': nextSeq,
+        'at': now,
+        'data': eventPayload,
+      },
     });
   }
 
-  static Future<void> leaveRoom(String code) => _patchRoom(code, {
+  static Future<void> leaveRoom(String code) => _writeRoom(code, {
         'status': 'left',
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       });
@@ -147,14 +161,17 @@ class OnlineLobbySheet extends StatefulWidget {
 class _OnlineLobbySheetState extends State<OnlineLobbySheet> {
   final _nameCtrl = TextEditingController(text: 'لاعب');
   final _codeCtrl = TextEditingController();
-  bool _creating = false, _joining = false, _waiting = false;
+  bool _creating = false;
+  bool _joining = false;
+  bool _waiting = false;
   String? _createdCode;
   int _hostPlayer = 1;
   Timer? _pollTimer;
   String _status =
       'أنشئ غرفة جديدة وأرسل الرمز لصديقك، أو أدخل رمز الغرفة للانضمام.';
 
-  Color get _accent => (widget.theme?.accent as Color?) ?? const Color(0xffe5a95c);
+  Color get _accent =>
+      (widget.theme?.accent as Color?) ?? const Color(0xffe5a95c);
 
   @override
   void dispose() {

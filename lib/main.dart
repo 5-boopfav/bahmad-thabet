@@ -2246,23 +2246,23 @@ class _GamePageState extends State<GamePage>
       }
 
       if (ownAdj >= 3) {
-        score += ownAdj * 26.0;
+        score += ownAdj * 28.0;
         if (ownAdj >= 4) {
-          score += 72.0;
+          score += 78.0;
           if (board[center] == 3 - p) {
-            score += 58.0;
+            score += 64.0;
           } else if (board[center] == 0) {
-            score += 46.0;
+            score += 50.0;
           }
           if (emptyAdj >= 1 || ownMillAdj >= 1) {
-            score += 38.0;
+            score += 42.0;
           }
         }
       }
 
-      // منع الخصم من تكوين ربعة مشابهة (مشدّد أثناء الرص)
+      // منع الخصم من تكوين ربعة مشابهة (مشدّد منذ الرص)
       if (p == 2 && ownAdj >= 3) {
-        score *= isPlacement ? 1.35 : 1.1;
+        score *= isPlacement ? 1.45 : 1.15;
       }
     }
     return score;
@@ -2294,7 +2294,7 @@ class _GamePageState extends State<GamePage>
         if (makesNow) {
           millReadyNeighbors++;
           reachableMillTargets++;
-          score += 54.0;
+          score += 58.0;
 
           for (final n2 in near[n]) {
             if (board[n2] == 0 && n2 != from) {
@@ -2306,7 +2306,7 @@ class _GamePageState extends State<GamePage>
                   board[n2] = 0;
                   board[backTarget] = p;
                   if (hasMill(backTarget, p)) {
-                    score += 92.0;
+                    score += 98.0;
                   }
                   board[backTarget] = 0;
                 }
@@ -2318,7 +2318,7 @@ class _GamePageState extends State<GamePage>
       }
 
       if (millReadyNeighbors >= 1) {
-        score += 28.0 * millReadyNeighbors;
+        score += 30.0 * millReadyNeighbors;
       }
 
       // قياس إمكانية تعويض القطعة إذا أكلها الخصم عبر نقطة مجاورة أو خط بديل
@@ -2335,10 +2335,10 @@ class _GamePageState extends State<GamePage>
     }
 
     if (reachableMillTargets >= 2) {
-      score += 68.0 * (reachableMillTargets - 1);
+      score += 72.0 * (reachableMillTargets - 1);
     }
     if (replaceableStones >= 2) {
-      score += 28.0;
+      score += 30.0;
     }
 
     // دمج تقييم «الربعة» (الخطة ج) كتمهيد ورافعة للدوار واستمرار التهديد
@@ -2360,10 +2360,10 @@ class _GamePageState extends State<GamePage>
         }
         if (own == 2 && empty == 1 && emptyIdx != -1) {
           openMillLines++;
-          score += 28.0;
+          score += 30.0;
           for (final adj in near[emptyIdx]) {
             if (board[adj] == 0) {
-              score += 14.0;
+              score += 15.0;
               for (final m2 in mills) {
                 if (!m2.contains(emptyIdx) && m2.contains(adj)) {
                   int own2 = 0;
@@ -2378,11 +2378,37 @@ class _GamePageState extends State<GamePage>
         }
       }
       if (openMillLines >= 2) {
-        score += 38.0;
+        score += 40.0;
       }
     }
 
     return score;
+  }
+
+  /// تقييم تعطيل أو تفكيك أو إضعاف «دوّار» الخصم أو الضغط المباشر عليه
+  double _evaluateOpponentDawarDisruption(
+    List<int> beforeSnapshot,
+    double beforeOppDawar,
+  ) {
+    final afterOppDawar =
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: false);
+    double disruption = (beforeOppDawar - afterOppDawar) * 1.4;
+
+    if (beforeOppDawar > 0) {
+      for (int i = 0; i < 24; i++) {
+        if (beforeSnapshot[i] == 1 && hasMill(i, 1)) {
+          for (final adj in near[i]) {
+            if (board[adj] == 2) {
+              disruption += 42.0;
+            }
+          }
+        }
+      }
+      if (afterOppDawar >= beforeOppDawar && disruption <= 0) {
+        disruption -= 48.0;
+      }
+    }
+    return disruption;
   }
 
   double _evaluateEncirclement(int aiPlayer) {
@@ -2402,10 +2428,10 @@ class _GamePageState extends State<GamePage>
         oppMobility += freeAdj;
         if (freeAdj == 0) {
           trappedStones++;
-          score += 52.0;
+          score += 54.0;
         } else if (freeAdj == 1) {
           lowMobilityStones++;
-          score += 24.0;
+          score += 25.0;
         } else {
           score -= freeAdj * 4.5;
         }
@@ -2417,32 +2443,36 @@ class _GamePageState extends State<GamePage>
           if (board[n] == aiPlayer) touchesAi++;
         }
         if (touchesOpp > 0 && touchesAi > 0) {
-          score += touchesOpp * 11.0;
+          score += touchesOpp * 11.5;
         }
       }
     }
 
-    score += trappedStones * 30.0;
-    score += lowMobilityStones * 10.0;
+    score += trappedStones * 32.0;
+    score += lowMobilityStones * 10.5;
     score -= oppMobility * 3.5;
     return score;
   }
 
   /// الخطة ب (مرحلة الرص):
   /// تجنب الوقوع في «طُعم» الخصم وتوجيه اللعب لدفع الخصم لحصر خطته بنفسه،
-  /// مع دعم بناء الربعة والتهيئة للدوار ومنع ربعة الخصم.
-  double _evaluatePositionForPlacement(int candidateIndex) {
+  /// مع دعم بناء الربعة والتهيئة للدوار ومنع ربعة الخصم منذ الرص.
+  double _evaluatePositionForPlacement(
+    int candidateIndex, {
+    required List<int> beforeSnapshot,
+    required double beforeOppDawar,
+  }) {
     double score = 0.0;
 
     if (hasMill(candidateIndex, 2)) {
-      score += 58.0;
+      score += 62.0;
     }
 
     board[candidateIndex] = 1;
     final oppMillHere = hasMill(candidateIndex, 1);
     board[candidateIndex] = 2;
     if (oppMillHere) {
-      score += 72.0;
+      score += 76.0;
     }
 
     // تجنب «طُعم» الخصم: إذا كان وضع الحجر هنا يفتح للخصم ثبّتاً أو دوّاراً مباشراً في دوره القادم
@@ -2453,7 +2483,7 @@ class _GamePageState extends State<GamePage>
       if (hasMill(oi, 1)) baitRisk++;
       board[oi] = 0;
     }
-    score -= baitRisk * 28.0;
+    score -= baitRisk * 30.0;
 
     // توجيه الخصم لحصر خطته بنفسه عبر تقليل المساحات المفتوحة المناسبة لخطوطه
     int oppSelfTrapBonus = 0;
@@ -2463,17 +2493,18 @@ class _GamePageState extends State<GamePage>
         for (final n in near[oi]) {
           if (board[n] == 0) freeNeighbors++;
         }
-        if (freeNeighbors <= 1) oppSelfTrapBonus += 16;
+        if (freeNeighbors <= 1) oppSelfTrapBonus += 18;
       }
     }
     score += oppSelfTrapBonus.toDouble();
 
     score += _countAlmostMillsFor(2) * 16.0;
-    score -= _countAlmostMillsFor(1) * 20.0;
+    score -= _countAlmostMillsFor(1) * 21.0;
 
     score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true);
     score -=
-        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 0.95;
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 1.05;
+    score += _evaluateOpponentDawarDisruption(beforeSnapshot, beforeOppDawar);
 
     score += _evaluateEncirclement(2) * 1.05;
 
@@ -2487,8 +2518,13 @@ class _GamePageState extends State<GamePage>
   }
 
   /// الخطة أ (الحصار ↔ الرد بالدوار/الثبّت عند التهديد ↔ العودة للحصار)
-  /// + حماية حركة الكمبيوتر ومنع انحصاره في حركة واحدة.
-  double _evaluatePositionForMove(int from, int to) {
+  /// + حماية حركة الكمبيوتر ومنع انحصاره في حركة واحدة + تفكيك دوّار الخصم.
+  double _evaluatePositionForMove(
+    int from,
+    int to, {
+    required List<int> beforeSnapshot,
+    required double beforeOppDawar,
+  }) {
     double score = 0.0;
 
     final oppAlmostMills = _countAlmostMillsFor(1);
@@ -2498,32 +2534,39 @@ class _GamePageState extends State<GamePage>
     final bool oppUnderTrap = oppMoves <= 3;
 
     if (hasMill(to, 2)) {
-      score += oppThreateningMill ? 165.0 : 125.0;
+      score += oppThreateningMill ? 170.0 : 130.0;
     }
 
     if (oppUnderTrap && !oppThreateningMill) {
       // الخصم محاصر ولا يشكل خطراً مباشراً: تعزيز الحصار والتحكم والعودة له
-      score += _evaluateEncirclement(2) * 1.75;
+      score += _evaluateEncirclement(2) * 1.8;
       score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) *
           0.95;
     } else if (oppThreateningMill) {
       // الخصم يقترب من ثبّت أو يشكل تهديداً: تفعيل الدوار والثبّت لردعه
       score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) *
-          1.65;
+          1.7;
       score += _evaluateEncirclement(2) * 1.1;
     } else {
       score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) *
-          1.3;
+          1.35;
       score += _evaluateEncirclement(2) * 1.35;
+    }
+
+    // حماية التوازن العددي بعد الرص وتجنب تراجع القطع الحاد في النصف الثاني
+    final aiCountNow = stoneCount(2);
+    final oppCountNow = stoneCount(1);
+    if (aiCountNow <= 5 && oppCountNow - aiCountNow >= 2) {
+      score -= (oppCountNow - aiCountNow) * 55.0;
     }
 
     // حماية حركة الكمبيوتر ومنع انحصاره في قطعة واحدة أو حركة محدودة
     final aiMobile = _mobileStonesCount(2);
     final aiMovesAfter = _totalAvailableMovesFor(2);
     if (aiMobile <= 1) {
-      score -= 220.0;
+      score -= 240.0;
     } else {
-      score += aiMobile * 14.0;
+      score += aiMobile * 16.0;
     }
     score += aiMovesAfter * 4.5;
 
@@ -2533,15 +2576,15 @@ class _GamePageState extends State<GamePage>
       score += 95.0;
     }
 
-    final oppStones = stoneCount(1);
-    if (oppStones <= 2) {
+    if (oppCountNow <= 2) {
       score += 600.0;
-    } else if (oppStones == 3) {
+    } else if (oppCountNow == 3) {
       score += 35.0;
     }
 
     score -=
-        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 1.05;
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 1.1;
+    score += _evaluateOpponentDawarDisruption(beforeSnapshot, beforeOppDawar);
 
     int oppImmediateMillThreats = 0;
     for (int oi = 0; oi < 24; oi++) {
@@ -2555,9 +2598,9 @@ class _GamePageState extends State<GamePage>
         board[on] = 0;
       }
     }
-    score -= oppImmediateMillThreats * 80.0;
+    score -= oppImmediateMillThreats * 82.0;
 
-    score += _countCompletedMillsFor(2) * 22.0;
+    score += _countCompletedMillsFor(2) * 24.0;
 
     return score;
   }
@@ -2619,10 +2662,18 @@ class _GamePageState extends State<GamePage>
         }
       }
     } else if (widget.difficulty == 2) {
+      final beforeSnapshot = List<int>.from(board);
+      final beforeOppDawar =
+          _evaluateRotatorAndForkPotential(1, includePlacementPrep: false);
       double bestScore = -double.infinity;
       for (final i in options) {
         board[i] = 2;
-        double s = _evaluatePositionForPlacement(i) * 0.78;
+        double s = _evaluatePositionForPlacement(
+              i,
+              beforeSnapshot: beforeSnapshot,
+              beforeOppDawar: beforeOppDawar,
+            ) *
+            0.78;
         board[i] = 0;
         if (s > bestScore) {
           bestScore = s;
@@ -2630,10 +2681,17 @@ class _GamePageState extends State<GamePage>
         }
       }
     } else {
+      final beforeSnapshot = List<int>.from(board);
+      final beforeOppDawar =
+          _evaluateRotatorAndForkPotential(1, includePlacementPrep: false);
       double bestScore = -double.infinity;
       for (final i in options) {
         board[i] = 2;
-        double s = _evaluatePositionForPlacement(i);
+        double s = _evaluatePositionForPlacement(
+          i,
+          beforeSnapshot: beforeSnapshot,
+          beforeOppDawar: beforeOppDawar,
+        );
 
         double worstReply = 0.0;
         for (int j = 0; j < 24; j++) {
@@ -2692,7 +2750,31 @@ class _GamePageState extends State<GamePage>
       return;
     }
 
-    moves.shuffle();
+    final beforeSnapshot = List<int>.from(board);
+    final beforeOppDawar =
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: false);
+
+    // ترتيب الحركات الأقوى أولاً لتحسين جودة الاختيار وسرعة التقييم
+    moves.sort((a, b) {
+      board[a[0]] = 0;
+      board[a[1]] = 2;
+      final prioA = (hasMill(a[1], 2) ? 160.0 : 0.0) +
+          _evaluateRotatorAndForkPotential(2, includePlacementPrep: false) +
+          _evaluateOpponentDawarDisruption(beforeSnapshot, beforeOppDawar);
+      board[a[0]] = 2;
+      board[a[1]] = 0;
+
+      board[b[0]] = 0;
+      board[b[1]] = 2;
+      final prioB = (hasMill(b[1], 2) ? 160.0 : 0.0) +
+          _evaluateRotatorAndForkPotential(2, includePlacementPrep: false) +
+          _evaluateOpponentDawarDisruption(beforeSnapshot, beforeOppDawar);
+      board[b[0]] = 2;
+      board[b[1]] = 0;
+
+      return prioB.compareTo(prioA);
+    });
+
     List<int> chosen = moves.first;
 
     if (widget.difficulty == 1) {
@@ -2713,7 +2795,13 @@ class _GamePageState extends State<GamePage>
       for (final move in moves) {
         board[move[0]] = 0;
         board[move[1]] = 2;
-        final s = _evaluatePositionForMove(move[0], move[1]) * 0.82;
+        final s = _evaluatePositionForMove(
+              move[0],
+              move[1],
+              beforeSnapshot: beforeSnapshot,
+              beforeOppDawar: beforeOppDawar,
+            ) *
+            0.82;
         board[move[0]] = 2;
         board[move[1]] = 0;
 
@@ -2727,7 +2815,12 @@ class _GamePageState extends State<GamePage>
       for (final move in moves) {
         board[move[0]] = 0;
         board[move[1]] = 2;
-        double s = _evaluatePositionForMove(move[0], move[1]);
+        double s = _evaluatePositionForMove(
+          move[0],
+          move[1],
+          beforeSnapshot: beforeSnapshot,
+          beforeOppDawar: beforeOppDawar,
+        );
 
         double worstOppResponse = 0.0;
         for (int oi = 0; oi < 24; oi++) {

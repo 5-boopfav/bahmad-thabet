@@ -251,6 +251,9 @@ class OnlineRoomService {
     }
   }
 
+  static Future?> fetchRoom(String code) =>
+      _readRoom(code);
+
   static Future<bool> _patchRoom(String code, Map<String, dynamic> data) async {
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 7);
@@ -314,9 +317,6 @@ class OnlineRoomService {
       'hostName': (room['hostName'] ?? 'اللاعب الأول').toString(),
     };
   }
-
-  static Future?> fetchRoom(String code) =>
-      _readRoom(code);
 
   static Future<bool> publishEvent({
     required String code,

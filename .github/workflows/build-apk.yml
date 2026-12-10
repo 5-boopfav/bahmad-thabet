@@ -1,4 +1,4 @@
-name: Build BAHMAD THABET APK
+Name: Build BAHMAD THABET APK
 
 on:
   workflow_dispatch:
@@ -507,7 +507,17 @@ jobs:
               with open(path, "rb") as f:
                   return f.read(8) == b"\x89PNG\r\n\x1a\n"
 
-          def try_convert():
+          def try_convert_now():
+              try:
+                  from PIL import Image
+                  with Image.open(src_icon) as im:
+                      im = im.convert("RGBA").resize((512, 512))
+                      im.save(converted_png, format="PNG")
+                  if is_valid_png(converted_png):
+                      return True
+              except Exception:
+                  pass
+
               if shutil.which("ffmpeg"):
                   res = subprocess.run(
                       ["ffmpeg", "-y", "-i", src_icon, "-vf", "scale=512:512", converted_png],
@@ -526,19 +536,20 @@ jobs:
                   if res.returncode == 0 and is_valid_png(converted_png):
                       return True
 
-              try:
-                  from PIL import Image
-                  with Image.open(src_icon) as im:
-                      im = im.convert("RGBA").resize((512, 512))
-                      im.save(converted_png, format="PNG")
-                  if is_valid_png(converted_png):
-                      return True
-              except Exception:
-                  pass
-
               return False
 
-          if not try_convert():
+          if not try_convert_now() and shutil.which("apt-get"):
+              subprocess.run(
+                  ["sudo", "apt-get", "update", "-qq"],
+                  check=False,
+              )
+              subprocess.run(
+                  ["sudo", "apt-get", "install", "-y", "-qq", "python3-pil", "imagemagick"],
+                  check=False,
+              )
+              try_convert_now()
+
+          if not is_valid_png(converted_png):
               print("ERROR: Failed to convert source JPEG/image into valid PNG.")
               sys.exit(1)
 

@@ -196,6 +196,155 @@ class BtBridge {
   }
 }
 
+/// خدمة اللعب أونلاين عبر Firebase Realtime Database (REST API)
+/// يمكن تمرير الرابط عبر: --dart-define=THABET_RTDB_URL=https://...firebaseio.com
+class OnlineRoomService {
+  static const String _configuredUrl = String.fromEnvironment(
+    'THABET_RTDB_URL',
+    defaultValue: 'https://bahmad-thabet-default-rtdb.firebaseio.com',
+  );
+
+  static String get baseUrl {
+    final clean = _configuredUrl.trim();
+    if (clean.endsWith('/')) {
+      return clean.substring(0, clean.length - 1);
+    }
+    return clean;
+  }
+
+  static bool get isConfigured {
+    final u = baseUrl;
+    return u.startsWith('https://') && !u.contains('YOUR-PROJECT-ID');
+  }
+
+  static String generateRoomCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final rnd = math.Random.secure();
+    return List.generate(6, (_) => chars[rnd.nextInt(chars.length)]).join();
+  }
+
+  static Uri _roomUri(String code) {
+    final upper = code.trim().toUpperCase();
+    return Uri.parse('$baseUrl/thabet_rooms/$upper.json');
+  }
+
+  static Future?> _readRoom(String code) async {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 7);
+    try {
+      final req = await client.getUrl(_roomUri(code));
+      final resp = await req.close().timeout(const Duration(seconds: 8));
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        return null;
+      }
+      if (body.isEmpty || body == 'null') return null;
+      final decoded = jsonDecode(body);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<bool> _patchRoom(String code, Map<String, dynamic> data) async {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 7);
+    try {
+      final req = await client.patchUrl(_roomUri(code));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode(data));
+      final resp = await req.close().timeout(const Duration(seconds: 8));
+      await resp.drain<void>();
+      return resp.statusCode >= 200 && resp.statusCode < 300;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<bool> createRoom({
+    required String code,
+    required int hostPlayer,
+    required String hostName,
+  }) async {
+    if (!isConfigured) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return _patchRoom(code, {
+      'code': code.toUpperCase(),
+      'hostPlayer': hostPlayer,
+      'hostName': hostName,
+      'guestJoined': false,
+      'guestName': '',
+      'status': 'waiting',
+      'createdAt': now,
+      'updatedAt': now,
+      'seq': 0,
+      'lastEvent': null,
+    });
+  }
+
+  static Future?> joinRoom({
+    required String code,
+    required String guestName,
+  }) async {
+    if (!isConfigured) return null;
+    final room = await _readRoom(code);
+    if (room == null) return null;
+
+    final hostPlayer = (room['hostPlayer'] == 2) ? 2 : 1;
+    final guestPlayer = 3 - hostPlayer;
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    final ok = await _patchRoom(code, {
+      'guestJoined': true,
+      'guestName': guestName,
+      'status': 'playing',
+      'updatedAt': now,
+    });
+    if (!ok) return null;
+
+    return {
+      'guestPlayer': guestPlayer,
+      'hostName': (room['hostName'] ?? 'اللاعب الأول').toString(),
+    };
+  }
+
+  static Future?> fetchRoom(String code) =>
+      _readRoom(code);
+
+  static Future<bool> publishEvent({
+    required String code,
+    required int nextSeq,
+    required Map<String, dynamic> eventPayload,
+  }) async {
+    if (!isConfigured) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return _patchRoom(code, {
+      'seq': nextSeq,
+      'updatedAt': now,
+      'lastEvent': {
+        'seq': nextSeq,
+        'at': now,
+        'data': eventPayload,
+      },
+    });
+  }
+
+  static Future<void> leaveRoom(String code) async {
+    if (!isConfigured) return;
+    await _patchRoom(code, {
+      'status': 'left',
+      'updatedAt': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+}
+
 class SoundFX {
   static final AudioPlayer _player = AudioPlayer();
   static final ValueNotifier<bool> enabledNotifier = ValueNotifier<bool>(true);
@@ -673,6 +822,13 @@ class HomePage extends StatelessWidget {
                 const SizedBox(height: 13),
                 _button(
                   context,
+                  'العب مع صديق أونلاين',
+                  Icons.public,
+                  () => _openOnlineLobby(context),
+                ),
+                const SizedBox(height: 13),
+                _button(
+                  context,
                   'قواعد اللعبة',
                   Icons.menu_book,
                   () => rules(context),
@@ -755,6 +911,11 @@ class HomePage extends StatelessWidget {
     int? btLocalPlayer,
     String? btPeerName,
     bool btIsServer = false,
+    bool onlineActive = false,
+    String? onlineRoomCode,
+    int? onlineLocalPlayer,
+    String? onlinePeerName,
+    int initialOnlineSeq = 0,
   }) {
     sound();
     vibrate();
@@ -777,6 +938,11 @@ class HomePage extends StatelessWidget {
           btLocalPlayer: btLocalPlayer,
           btPeerName: btPeerName,
           btIsServer: btIsServer,
+          onlineActive: onlineActive,
+          onlineRoomCode: onlineRoomCode,
+          onlineLocalPlayer: onlineLocalPlayer,
+          onlinePeerName: onlinePeerName,
+          initialOnlineSeq: initialOnlineSeq,
         ),
       ),
     );
@@ -803,6 +969,34 @@ class HomePage extends StatelessWidget {
             btLocalPlayer: localPlayer,
             btPeerName: peerName,
             btIsServer: isServer,
+          );
+        },
+      ),
+    );
+  }
+
+  void _openOnlineLobby(BuildContext context) {
+    sound();
+    vibrate();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xff2b2c2e),
+      builder: (ctx) => OnlineLobbySheet(
+        theme: theme,
+        onConnected: (roomCode, localPlayer, peerName, initialSeq) {
+          if (!ctx.mounted) return;
+          Navigator.pop(ctx);
+          if (!context.mounted) return;
+          _start(
+            context,
+            false,
+            1,
+            onlineActive: true,
+            onlineRoomCode: roomCode,
+            onlineLocalPlayer: localPlayer,
+            onlinePeerName: peerName,
+            initialOnlineSeq: initialSeq,
           );
         },
       ),
@@ -1313,6 +1507,370 @@ class HomePage extends StatelessWidget {
   }
 }
 
+class OnlineLobbySheet extends StatefulWidget {
+  final BoardTheme theme;
+  final void Function(
+    String roomCode,
+    int localPlayer,
+    String peerName,
+    int initialSeq,
+  ) onConnected;
+
+  const OnlineLobbySheet({
+    super.key,
+    required this.theme,
+    required this.onConnected,
+  });
+
+  @override
+  State<OnlineLobbySheet> createState() => _OnlineLobbySheetState();
+}
+
+class _OnlineLobbySheetState extends State<OnlineLobbySheet> {
+  final TextEditingController _nameController =
+      TextEditingController(text: 'لاعب');
+  final TextEditingController _codeController = TextEditingController();
+
+  bool _creating = false;
+  bool _joining = false;
+  bool _waitingForGuest = false;
+  String? _createdCode;
+  int _hostPlayer = 1;
+  Timer? _waitPollTimer;
+  String _statusText =
+      'أنشئ غرفة جديدة وأرسل الرمز لصديقك، أو أدخل رمز الغرفة للانضمام.';
+
+  @override
+  void dispose() {
+    _waitPollTimer?.cancel();
+    if (_waitingForGuest && _createdCode != null) {
+      unawaited(OnlineRoomService.leaveRoom(_createdCode!));
+    }
+    _nameController.dispose();
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _createRoom(int side) async {
+    if (_creating || _joining || !mounted) return;
+    if (!OnlineRoomService.isConfigured) {
+      setState(() {
+        _statusText =
+            'يرجى ضبط رابط قاعدة بيانات Firebase عبر THABET_RTDB_URL لتفعيل الأونلاين.';
+      });
+      return;
+    }
+
+    final code = OnlineRoomService.generateRoomCode();
+    final myName = _nameController.text.trim().isEmpty
+        ? 'اللاعب المضيف'
+        : _nameController.text.trim();
+
+    setState(() {
+      _creating = true;
+      _hostPlayer = side;
+      _createdCode = code;
+      _statusText = 'جارٍ إنشاء الغرفة $code...';
+    });
+
+    final ok = await OnlineRoomService.createRoom(
+      code: code,
+      hostPlayer: side,
+      hostName: myName,
+    );
+    if (!mounted) return;
+
+    if (!ok) {
+      setState(() {
+        _creating = false;
+        _createdCode = null;
+        _statusText =
+            'تعذر إنشاء الغرفة. تحقق من الاتصال بالإنترنت وإعدادات قاعدة البيانات.';
+      });
+      return;
+    }
+
+    setState(() {
+      _creating = false;
+      _waitingForGuest = true;
+      _statusText =
+          'تم إنشاء الغرفة ($code). أرسل الرمز لصديقك؛ جارٍ انتظار دخوله...';
+    });
+
+    _waitPollTimer?.cancel();
+    _waitPollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (!mounted || !_waitingForGuest || _createdCode == null) return;
+      final room = await OnlineRoomService.fetchRoom(_createdCode!);
+      if (!mounted || room == null) return;
+      final joined = room['guestJoined'] == true;
+      if (joined) {
+        _waitPollTimer?.cancel();
+        _waitingForGuest = false;
+        final peerName = (room['guestName'] ?? 'صديقك').toString().trim();
+        final seq = (room['seq'] is int) ? room['seq'] as int : 0;
+        widget.onConnected(
+          _createdCode!,
+          _hostPlayer,
+          peerName.isEmpty ? 'صديقك' : peerName,
+          seq,
+        );
+      }
+    });
+  }
+
+  Future<void> _cancelCreatedRoom() async {
+    _waitPollTimer?.cancel();
+    final code = _createdCode;
+    setState(() {
+      _waitingForGuest = false;
+      _createdCode = null;
+      _statusText = 'تم إلغاء الغرفة.';
+    });
+    if (code != null) {
+      await OnlineRoomService.leaveRoom(code);
+    }
+  }
+
+  Future<void> _joinRoom() async {
+    if (_creating || _joining || !mounted) return;
+    if (!OnlineRoomService.isConfigured) {
+      setState(() {
+        _statusText =
+            'يرجى ضبط رابط قاعدة بيانات Firebase عبر THABET_RTDB_URL لتفعيل الأونلاين.';
+      });
+      return;
+    }
+
+    final code = _codeController.text.trim().toUpperCase();
+    if (code.length < 4) {
+      setState(() {
+        _statusText = 'أدخل رمز الغرفة الصحيح أولاً.';
+      });
+      return;
+    }
+
+    final myName = _nameController.text.trim().isEmpty
+        ? 'اللاعب الضيف'
+        : _nameController.text.trim();
+
+    setState(() {
+      _joining = true;
+      _statusText = 'جارٍ الانضمام إلى الغرفة $code...';
+    });
+
+    final info = await OnlineRoomService.joinRoom(
+      code: code,
+      guestName: myName,
+    );
+    if (!mounted) return;
+
+    if (info == null) {
+      setState(() {
+        _joining = false;
+        _statusText = 'لم يتم العثور على الغرفة أو تعذر الاتصال بها.';
+      });
+      return;
+    }
+
+    final guestPlayer = (info['guestPlayer'] as int?) ?? 2;
+    final hostName = (info['hostName'] as String?) ?? 'صديقك';
+    setState(() => _joining = false);
+    widget.onConnected(code, guestPlayer, hostName, 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          top: 20,
+          bottom: 20 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'اللعب أونلاين مع صديق',
+                style: TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.bold,
+                  color: widget.theme.accent,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _statusText,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _nameController,
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  labelText: 'اسمك في الغرفة',
+                  labelStyle: const TextStyle(color: Colors.white70),
+                  filled: true,
+                  fillColor: Colors.white.withOpacity(.06),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              if (_waitingForGuest && _createdCode != null)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(.05),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: widget.theme.accent.withOpacity(.5),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      const Text(
+                        'رمز الغرفة للمشاركة:',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        _createdCode!,
+                        style: TextStyle(
+                          color: widget.theme.accent,
+                          fontSize: 26,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 4,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      CircularProgressIndicator(color: widget.theme.accent),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _cancelCreatedRoom,
+                        icon: const Icon(Icons.close, color: Colors.white70),
+                        label: const Text(
+                          'إلغاء الغرفة',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(.05),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Column(
+                    children: [
+                      const Text(
+                        'إنشاء غرفة جديدة',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: (_creating || _joining)
+                                  ? null
+                                  : () => _createRoom(1),
+                              icon: const Icon(Icons.add_circle_outline),
+                              label: const Text('غرفة (أبيض)'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: widget.theme.accent,
+                                foregroundColor: Colors.black87,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: (_creating || _joining)
+                                  ? null
+                                  : () => _createRoom(2),
+                              icon: const Icon(
+                                Icons.add_circle_outline,
+                                color: Colors.white,
+                              ),
+                              label: const Text(
+                                'غرفة (أسود)',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: Colors.white38),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _codeController,
+                        textCapitalization: TextCapitalization.characters,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 2,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'رمز الغرفة (مثال: A7K9P2)',
+                          hintStyle: const TextStyle(
+                            color: Colors.white38,
+                            fontSize: 12,
+                            letterSpacing: 0,
+                          ),
+                          filled: true,
+                          fillColor: Colors.white.withOpacity(.06),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: (_creating || _joining) ? null : _joinRoom,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: widget.theme.accent,
+                        foregroundColor: Colors.black87,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 15,
+                        ),
+                      ),
+                      child: const Text('انضمام'),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class BluetoothLobbySheet extends StatefulWidget {
   final BoardTheme theme;
   final void Function(int localPlayer, String peerName, {required bool isServer})
@@ -1719,6 +2277,11 @@ class GamePage extends StatefulWidget {
   final int? btLocalPlayer;
   final String? btPeerName;
   final bool btIsServer;
+  final bool onlineActive;
+  final String? onlineRoomCode;
+  final int? onlineLocalPlayer;
+  final String? onlinePeerName;
+  final int initialOnlineSeq;
 
   const GamePage({
     super.key,
@@ -1737,6 +2300,11 @@ class GamePage extends StatefulWidget {
     this.btLocalPlayer,
     this.btPeerName,
     this.btIsServer = false,
+    this.onlineActive = false,
+    this.onlineRoomCode,
+    this.onlineLocalPlayer,
+    this.onlinePeerName,
+    this.initialOnlineSeq = 0,
   });
 
   @override
@@ -1820,14 +2388,25 @@ class _GamePageState extends State<GamePage>
   StreamSubscription<String>? _btSub;
   bool _btConnected = false;
 
+  Timer? _onlinePollTimer;
+  int _onlineSeq = 0;
+  bool _onlineConnected = false;
+
   String status = '';
   String winReason = '';
 
   bool get isBluetoothMode => widget.btActive;
+  bool get isOnlineMode => widget.onlineActive;
   int get localBtPlayer => _syncedLocalPlayer;
 
   bool get isMyTurnInBluetooth {
     if (!isBluetoothMode) return true;
+    final activeActor = pendingRemoval ?? turn;
+    return activeActor == localBtPlayer;
+  }
+
+  bool get isMyTurnInOnline {
+    if (!isOnlineMode) return true;
     final activeActor = pendingRemoval ?? turn;
     return activeActor == localBtPlayer;
   }
@@ -1853,12 +2432,16 @@ class _GamePageState extends State<GamePage>
   @override
   void initState() {
     super.initState();
-    _syncedLocalPlayer = widget.btLocalPlayer ?? 1;
-    starter = isBluetoothMode ? 1 : nextStarter;
+    _syncedLocalPlayer =
+        widget.onlineLocalPlayer ?? widget.btLocalPlayer ?? 1;
+    _onlineSeq = widget.initialOnlineSeq;
+    starter = (isBluetoothMode || isOnlineMode) ? 1 : nextStarter;
     turn = starter;
-    status = isBluetoothMode
-        ? 'متصل بالبلوتوث (${playerName(localBtPlayer)}) • دور ${playerName(turn)}'
-        : 'دور ${playerName(turn)}: ضع حجرًا';
+    status = isOnlineMode
+        ? 'أونلاين (${playerName(localBtPlayer)}) • دور ${playerName(turn)}'
+        : isBluetoothMode
+            ? 'متصل بالبلوتوث (${playerName(localBtPlayer)}) • دور ${playerName(turn)}'
+            : 'دور ${playerName(turn)}: ضع حجرًا';
 
     _flyController = AnimationController(
       vsync: this,
@@ -1894,6 +2477,9 @@ class _GamePageState extends State<GamePage>
 
     if (isBluetoothMode) {
       _setupBluetoothListener();
+    }
+    if (isOnlineMode) {
+      _setupOnlinePolling();
     }
 
     clock = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -1955,6 +2541,79 @@ class _GamePageState extends State<GamePage>
         _restart(fromRemote: true);
       }
     } catch (_) {}
+  }
+
+  void _setupOnlinePolling() {
+    final code = widget.onlineRoomCode;
+    if (code == null || code.isEmpty) return;
+    _onlineConnected = true;
+
+    _onlinePollTimer?.cancel();
+    _onlinePollTimer = Timer.periodic(const Duration(milliseconds: 900), (_) async {
+      if (!mounted || !isOnlineMode) return;
+      final room = await OnlineRoomService.fetchRoom(code);
+      if (!mounted || room == null) return;
+
+      final roomStatus = room['status']?.toString() ?? '';
+      if (roomStatus == 'left') {
+        if (_onlineConnected) {
+          setState(() {
+            _onlineConnected = false;
+            status = 'غادر صديقك غرفة اللعب أونلاين';
+          });
+          widget.vibrate();
+        }
+        return;
+      }
+
+      if (!_onlineConnected) {
+        setState(() => _onlineConnected = true);
+      }
+
+      final remoteSeq = (room['seq'] is int) ? room['seq'] as int : 0;
+      if (remoteSeq > _onlineSeq && room['lastEvent'] is Map) {
+        final lastMap = Map<String, dynamic>.from(room['lastEvent'] as Map);
+        final evSeq = (lastMap['seq'] is int) ? lastMap['seq'] as int : remoteSeq;
+        if (evSeq > _onlineSeq && lastMap['data'] is Map) {
+          _onlineSeq = evSeq;
+          final dataMap = Map<String, dynamic>.from(lastMap['data'] as Map);
+          _applyRemoteEventMap(dataMap);
+        }
+      }
+    });
+  }
+
+  void _sendOnlineAction(Map<String, dynamic> payload) {
+    if (!isOnlineMode) return;
+    final code = widget.onlineRoomCode;
+    if (code == null || code.isEmpty) return;
+    _onlineSeq += 1;
+    final seqToSend = _onlineSeq;
+    unawaited(
+      OnlineRoomService.publishEvent(
+        code: code,
+        nextSeq: seqToSend,
+        eventPayload: payload,
+      ),
+    );
+  }
+
+  void _applyRemoteEventMap(Map<String, dynamic> map) {
+    if (!mounted) return;
+    final type = map['t'] as String?;
+    if (type == 'place') {
+      final idx = map['i'] as int;
+      _placeStone(idx, fromRemote: true);
+    } else if (type == 'move') {
+      final from = map['f'] as int;
+      final to = map['to'] as int;
+      _moveStone(from, to, fromRemote: true);
+    } else if (type == 'remove') {
+      final idx = map['i'] as int;
+      _removeStone(idx, fromRemote: true);
+    } else if (type == 'restart') {
+      _restart(fromRemote: true);
+    }
   }
 
   void _finishGame(int winPlayer, String reason, String statusText) {
@@ -2222,10 +2881,6 @@ class _GamePageState extends State<GamePage>
     return count;
   }
 
-  /// الخطة ج («الربعة»):
-  /// يبحث عن محور/قطعة مركزية يحيط بها 4 أحجار من نفس اللاعب [p]
-  /// (خصوصاً الأسود p == 2)، مع بقاء التهديد بالثبّت وإمكانية التحول إلى دوّار
-  /// أو أكل حجر الخصم في المنتصف لتفعيل استمرار التهديد.
   double _evaluateRobaFormation(int p, {bool isPlacement = false}) {
     double score = 0.0;
     for (int center = 0; center < 24; center++) {
@@ -2260,7 +2915,6 @@ class _GamePageState extends State<GamePage>
         }
       }
 
-      // منع الخصم من تكوين ربعة مشابهة (مشدّد منذ الرص)
       if (p == 2 && ownAdj >= 3) {
         score *= isPlacement ? 1.45 : 1.15;
       }
@@ -2268,9 +2922,6 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
-  /// تقييم «الدوّار» كأخطر استراتيجية حاسمة مع إمكانية التعويض:
-  /// يعطي نقاطاً عالية للتشكيلات التي تستطيع إغلاق ثبّت ثم فتحه وإعادة إغلاقه
-  /// أو تعويض القطعة المأكولة من خط موازٍ/مجاور دون انقطاع التهديد.
   double _evaluateRotatorAndForkPotential(
     int p, {
     required bool includePlacementPrep,
@@ -2321,7 +2972,6 @@ class _GamePageState extends State<GamePage>
         score += 30.0 * millReadyNeighbors;
       }
 
-      // قياس إمكانية تعويض القطعة إذا أكلها الخصم عبر نقطة مجاورة أو خط بديل
       for (final adj in near[from]) {
         if (board[adj] == 0) {
           for (final m in mills) {
@@ -2341,7 +2991,6 @@ class _GamePageState extends State<GamePage>
       score += 30.0;
     }
 
-    // دمج تقييم «الربعة» (الخطة ج) كتمهيد ورافعة للدوار واستمرار التهديد
     score += _evaluateRobaFormation(p, isPlacement: includePlacementPrep);
 
     if (includePlacementPrep) {
@@ -2385,7 +3034,6 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
-  /// تقييم تعطيل أو تفكيك أو إضعاف «دوّار» الخصم أو الضغط المباشر عليه
   double _evaluateOpponentDawarDisruption(
     List<int> beforeSnapshot,
     double beforeOppDawar,
@@ -2454,9 +3102,6 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
-  /// الخطة ب (مرحلة الرص):
-  /// تجنب الوقوع في «طُعم» الخصم وتوجيه اللعب لدفع الخصم لحصر خطته بنفسه،
-  /// مع دعم بناء الربعة والتهيئة للدوار ومنع ربعة الخصم منذ الرص.
   double _evaluatePositionForPlacement(
     int candidateIndex, {
     required List<int> beforeSnapshot,
@@ -2475,7 +3120,6 @@ class _GamePageState extends State<GamePage>
       score += 76.0;
     }
 
-    // تجنب «طُعم» الخصم: إذا كان وضع الحجر هنا يفتح للخصم ثبّتاً أو دوّاراً مباشراً في دوره القادم
     int baitRisk = 0;
     for (int oi = 0; oi < 24; oi++) {
       if (board[oi] != 0) continue;
@@ -2485,7 +3129,6 @@ class _GamePageState extends State<GamePage>
     }
     score -= baitRisk * 30.0;
 
-    // توجيه الخصم لحصر خطته بنفسه عبر تقليل المساحات المفتوحة المناسبة لخطوطه
     int oppSelfTrapBonus = 0;
     for (int oi = 0; oi < 24; oi++) {
       if (board[oi] == 1) {
@@ -2517,8 +3160,6 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
-  /// الخطة أ (الحصار ↔ الرد بالدوار/الثبّت عند التهديد ↔ العودة للحصار)
-  /// + حماية حركة الكمبيوتر ومنع انحصاره في حركة واحدة + تفكيك دوّار الخصم.
   double _evaluatePositionForMove(
     int from,
     int to, {
@@ -2538,12 +3179,10 @@ class _GamePageState extends State<GamePage>
     }
 
     if (oppUnderTrap && !oppThreateningMill) {
-      // الخصم محاصر ولا يشكل خطراً مباشراً: تعزيز الحصار والتحكم والعودة له
       score += _evaluateEncirclement(2) * 1.8;
       score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) *
           0.95;
     } else if (oppThreateningMill) {
-      // الخصم يقترب من ثبّت أو يشكل تهديداً: تفعيل الدوار والثبّت لردعه
       score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) *
           1.7;
       score += _evaluateEncirclement(2) * 1.1;
@@ -2553,14 +3192,12 @@ class _GamePageState extends State<GamePage>
       score += _evaluateEncirclement(2) * 1.35;
     }
 
-    // حماية التوازن العددي بعد الرص وتجنب تراجع القطع الحاد في النصف الثاني
     final aiCountNow = stoneCount(2);
     final oppCountNow = stoneCount(1);
     if (aiCountNow <= 5 && oppCountNow - aiCountNow >= 2) {
       score -= (oppCountNow - aiCountNow) * 55.0;
     }
 
-    // حماية حركة الكمبيوتر ومنع انحصاره في قطعة واحدة أو حركة محدودة
     final aiMobile = _mobileStonesCount(2);
     final aiMovesAfter = _totalAvailableMovesFor(2);
     if (aiMobile <= 1) {
@@ -2613,6 +3250,7 @@ class _GamePageState extends State<GamePage>
     aiTimer?.cancel();
     if (!widget.computerMode ||
         isBluetoothMode ||
+        isOnlineMode ||
         turn != 2 ||
         winner != null ||
         paused ||
@@ -2754,7 +3392,6 @@ class _GamePageState extends State<GamePage>
     final beforeOppDawar =
         _evaluateRotatorAndForkPotential(1, includePlacementPrep: false);
 
-    // ترتيب الحركات الأقوى أولاً لتحسين جودة الاختيار وسرعة التقييم
     moves.sort((a, b) {
       board[a[0]] = 0;
       board[a[1]] = 2;
@@ -2869,10 +3506,6 @@ class _GamePageState extends State<GamePage>
     _scheduleComputer();
   }
 
-  /// الخطة ب (الإزالة الذكية):
-  /// لا يأكل الكمبيوتر قطعة «ميتة» أو تفتح للخصم ثبّتاً/دوّاراً،
-  /// ولا يجعل باقي قطع الخصم محاصرة بحيث تتحرك بقطعة واحدة ذهاباً وإياباً
-  /// إلا عندما يكون الفوز محققاً، بل يحمي خطته ويبقي خطة بديلة ويخدم «الربعة» والدوار.
   double _scoreRemovalTarget(int idx, {required bool isEarlyGame}) {
     double rScore = 0.0;
 
@@ -2920,12 +3553,10 @@ class _GamePageState extends State<GamePage>
     int aiImmediateMillMovesAfter = 0;
     int aiOpenLinesAfter = 0;
 
-    // إذا كان إزالة هذا الحجر يفتح للخصم خط ثبّت أو دوّار خطير فنتجنبها
     final oppThreatAfter =
         _evaluateRotatorAndForkPotential(1, includePlacementPrep: true);
     rScore -= oppThreatAfter * 0.45;
 
-    // إذا كان إزالة هذا الحجر يجعل أحجار الخصم محاصرة في حركة واحدة ذهاباً وإياباً فقط
     int oppMobileStonesAfter = 0;
     int oppTotalMovesAfter = 0;
     for (int oi = 0; oi < 24; oi++) {
@@ -2944,7 +3575,6 @@ class _GamePageState extends State<GamePage>
       rScore -= 40.0;
     }
 
-    // مكافأة إزالة حجر يخدم «الربعة» ليحافظ الأسود على تهديد الثبّت والدوار
     rScore += _evaluateRobaFormation(2, isPlacement: isEarlyGame) * 0.7;
 
     for (final m in mills) {
@@ -3119,6 +3749,7 @@ class _GamePageState extends State<GamePage>
 
     if (!fromRemote) {
       _sendBluetoothAction({'t': 'remove', 'i': index});
+      _sendOnlineAction({'t': 'remove', 'i': index});
     }
 
     widget.playRemoveSound();
@@ -3191,6 +3822,7 @@ class _GamePageState extends State<GamePage>
 
     if (!fromRemote) {
       _sendBluetoothAction({'t': 'place', 'i': index});
+      _sendOnlineAction({'t': 'place', 'i': index});
     }
 
     widget.vibrate();
@@ -3220,6 +3852,7 @@ class _GamePageState extends State<GamePage>
 
     if (!fromRemote) {
       _sendBluetoothAction({'t': 'move', 'f': from, 'to': to});
+      _sendOnlineAction({'t': 'move', 'f': from, 'to': to});
     }
 
     widget.vibrate();
@@ -3229,6 +3862,7 @@ class _GamePageState extends State<GamePage>
     if (paused || winner != null || replayMode) return;
     if (widget.computerMode && turn == 2) return;
     if (isBluetoothMode && !isMyTurnInBluetooth) return;
+    if (isOnlineMode && !isMyTurnInOnline) return;
     if (pendingRemoval != null) {
       widget.vibrate();
       _removeStone(index);
@@ -3262,6 +3896,7 @@ class _GamePageState extends State<GamePage>
     if (paused || winner != null || replayMode) return;
     if (widget.computerMode && turn == 2) return;
     if (isBluetoothMode && !isMyTurnInBluetooth) return;
+    if (isOnlineMode && !isMyTurnInOnline) return;
     if (pendingRemoval != null || phase != 1) return;
     if (board[from] != turn || board[to] != 0) return;
     if (!near[from].contains(to)) return;
@@ -3274,7 +3909,7 @@ class _GamePageState extends State<GamePage>
     _flyController.stop();
     setState(() {
       _flyingStone = null;
-      starter = isBluetoothMode ? 1 : (3 - starter);
+      starter = (isBluetoothMode || isOnlineMode) ? 1 : (3 - starter);
       nextStarter = starter;
       turn = starter;
 
@@ -3306,13 +3941,14 @@ class _GamePageState extends State<GamePage>
       millCelebration = false;
       highlightedMill.clear();
 
-      status = isBluetoothMode
+      status = (isBluetoothMode || isOnlineMode)
           ? 'مباراة جديدة • دور ${playerName(turn)}'
           : 'مباراة جديدة. يبدأ ${playerName(turn)}.';
     });
 
     if (!fromRemote) {
       _sendBluetoothAction({'t': 'restart'});
+      _sendOnlineAction({'t': 'restart'});
     }
 
     _scheduleComputer();
@@ -3401,7 +4037,7 @@ class _GamePageState extends State<GamePage>
   }
 
   void _pause() {
-    if (winner != null || replayMode || isBluetoothMode) return;
+    if (winner != null || replayMode || isBluetoothMode || isOnlineMode) return;
     setState(() {
       paused = !paused;
       status = paused ? 'اللعبة متوقفة مؤقتًا' : 'تم استئناف اللعب';
@@ -3447,8 +4083,12 @@ class _GamePageState extends State<GamePage>
     aiTimer?.cancel();
     millTimer?.cancel();
     _btSub?.cancel();
+    _onlinePollTimer?.cancel();
     if (isBluetoothMode) {
       unawaited(BtBridge.disconnect());
+    }
+    if (isOnlineMode && widget.onlineRoomCode != null) {
+      unawaited(OnlineRoomService.leaveRoom(widget.onlineRoomCode!));
     }
     _flyController.dispose();
     super.dispose();
@@ -3544,6 +4184,79 @@ class _GamePageState extends State<GamePage>
     );
   }
 
+  Widget _onlineStatusBanner(bool isDarkBg) {
+    final myTurn = isMyTurnInOnline;
+    final connLabel = _onlineConnected
+        ? 'غرفة ${widget.onlineRoomCode ?? ''}'
+        : 'غير متصل';
+    final turnLabel = !_onlineConnected
+        ? 'انقطع الاتصال بالغرفة'
+        : (myTurn ? 'دورك الآن (أونلاين)' : 'بانتظار حركة صديقك');
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(18, 2, 18, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: !_onlineConnected
+            ? Colors.redAccent.withOpacity(.16)
+            : (myTurn
+                ? widget.theme.accent.withOpacity(.22)
+                : (isDarkBg
+                    ? Colors.white.withOpacity(.07)
+                    : Colors.black.withOpacity(.05))),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: !_onlineConnected
+              ? Colors.redAccent.withOpacity(.6)
+              : (myTurn
+                  ? widget.theme.accent
+                  : (isDarkBg ? Colors.white24 : Colors.black12)),
+        ),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            children: [
+              Icon(
+                !_onlineConnected
+                    ? Icons.cloud_off
+                    : (myTurn
+                        ? Icons.public
+                        : Icons.hourglass_bottom),
+                size: 16,
+                color: !_onlineConnected
+                    ? Colors.redAccent
+                    : (isDarkBg ? Colors.white : Colors.black87),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                turnLabel,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: !_onlineConnected
+                      ? Colors.redAccent
+                      : (isDarkBg ? Colors.white : Colors.black87),
+                ),
+              ),
+            ],
+          ),
+          Text(
+            connLabel,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: !_onlineConnected
+                  ? Colors.redAccent
+                  : (isDarkBg ? Colors.white70 : Colors.black54),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDarkBg =
@@ -3558,15 +4271,17 @@ class _GamePageState extends State<GamePage>
         foregroundColor: isDarkBg ? Colors.white : Colors.black87,
         centerTitle: true,
         title: Text(
-          isBluetoothMode
-              ? 'بلوتوث • ${widget.btPeerName ?? 'صديقك'} (${playerName(localBtPlayer)})'
-              : widget.computerMode
-                  ? 'الكمبيوتر'
-                  : 'ثبّت • BAHMAD THABET',
+          isOnlineMode
+              ? 'أونلاين • ${widget.onlinePeerName ?? 'صديقك'} (${playerName(localBtPlayer)})'
+              : isBluetoothMode
+                  ? 'بلوتوث • ${widget.btPeerName ?? 'صديقك'} (${playerName(localBtPlayer)})'
+                  : widget.computerMode
+                      ? 'الكمبيوتر'
+                      : 'ثبّت • BAHMAD THABET',
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
         ),
         actions: [
-          if (!isBluetoothMode)
+          if (!isBluetoothMode && !isOnlineMode)
             IconButton(
               tooltip: 'إيقاف مؤقت',
               icon: Icon(paused ? Icons.play_arrow : Icons.pause),
@@ -3610,6 +4325,7 @@ class _GamePageState extends State<GamePage>
               return Column(
                 children: [
                   if (isBluetoothMode) _bluetoothStatusBanner(isDarkBg),
+                  if (isOnlineMode) _onlineStatusBanner(isDarkBg),
                   SizedBox(
                     height: 54,
                     child: _stoneQueueRow(
@@ -3936,11 +4652,13 @@ class _GamePageState extends State<GamePage>
         legalDestinations(selected!).contains(i) &&
         phase == 1 &&
         pendingRemoval == null &&
-        (!isBluetoothMode || isMyTurnInBluetooth);
+        (!isBluetoothMode || isMyTurnInBluetooth) &&
+        (!isOnlineMode || isMyTurnInOnline);
 
     final canRemovable = pendingRemoval != null &&
         value == 3 - pendingRemoval! &&
-        (!isBluetoothMode || isMyTurnInBluetooth);
+        (!isBluetoothMode || isMyTurnInBluetooth) &&
+        (!isOnlineMode || isMyTurnInOnline);
 
     final canDrag = !paused &&
         !replayMode &&
@@ -3949,7 +4667,8 @@ class _GamePageState extends State<GamePage>
         phase == 1 &&
         value == turn &&
         !(widget.computerMode && turn == 2) &&
-        (!isBluetoothMode || isMyTurnInBluetooth);
+        (!isBluetoothMode || isMyTurnInBluetooth) &&
+        (!isOnlineMode || isMyTurnInOnline);
 
     final stoneSize = size * .082;
 
@@ -4083,7 +4802,8 @@ class _GamePageState extends State<GamePage>
               board[i] == 0 &&
               near[from].contains(i) &&
               !(widget.computerMode && turn == 2) &&
-              (!isBluetoothMode || isMyTurnInBluetooth);
+              (!isBluetoothMode || isMyTurnInBluetooth) &&
+              (!isOnlineMode || isMyTurnInOnline);
         },
         onAcceptWithDetails: (details) {
           _dragMove(details.data, i);

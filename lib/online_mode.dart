@@ -1,488 +1,496 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-import 'dart:math' as math;
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
-class OnlineRoomService {
-  static const String _configuredUrl = String.fromEnvironment(
-    'THABET_RTDB_URL',
-    defaultValue: 'https://bahmad-thabet-default-rtdb.firebaseio.com',
-  );
+const String kThabetSingaporeDbUrl =
+    'https://bahmad-thabet-default-rtdb.asia-southeast1.firebasedatabase.app';
 
-  static String get baseUrl {
-    final clean = _configuredUrl.trim();
-    return clean.endsWith('/') ? clean.substring(0, clean.length - 1) : clean;
-  }
+class OnlinePresenceEntry {
+  final String id;
+  final String name;
+  final bool isOnline;
+  final int lastSeenMs;
 
-  static bool get isConfigured =>
-      baseUrl.startsWith('https://') && !baseUrl.contains('YOUR-PROJECT-ID');
-
-  static String generateRoomCode() {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    final rnd = math.Random.secure();
-    return List.generate(6, (_) => chars[rnd.nextInt(chars.length)]).join();
-  }
-
-  static Uri _roomUri(String code) =>
-      Uri.parse('$baseUrl/thabet_rooms/${code.trim().toUpperCase()}.json');
-
-  static Future<dynamic> fetchRoom(String code) async {
-    if (!isConfigured) return null;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
-    try {
-      final req = await client.getUrl(_roomUri(code));
-      final resp = await req.close().timeout(const Duration(seconds: 8));
-      final body = await resp.transform(utf8.decoder).join();
-      if (resp.statusCode < 200 ||
-          resp.statusCode >= 300 ||
-          body.isEmpty ||
-          body == 'null') {
-        return null;
-      }
-      final decoded = jsonDecode(body);
-      if (decoded is Map) {
-        return Map<String, dynamic>.from(decoded);
-      }
-      return null;
-    } catch (_) {
-      return null;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  static Future<bool> _writeRoom(
-    String code,
-    Map<String, dynamic> data, {
-    bool replaceAll = false,
-  }) async {
-    if (!isConfigured) return false;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
-    try {
-      final req = replaceAll
-          ? await client.putUrl(_roomUri(code))
-          : await client.patchUrl(_roomUri(code));
-      req.headers.contentType = ContentType.json;
-      req.write(jsonEncode(data));
-      final resp = await req.close().timeout(const Duration(seconds: 8));
-      await resp.drain<void>();
-      return resp.statusCode >= 200 && resp.statusCode < 300;
-    } catch (_) {
-      return false;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  static Future<bool> createRoom({
-    required String code,
-    required int hostPlayer,
-    required String hostName,
-  }) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final payload = <String, dynamic>{
-      'code': code.toUpperCase(),
-      'hostPlayer': hostPlayer,
-      'hostName': hostName,
-      'guestJoined': false,
-      'guestName': '',
-      'status': 'waiting',
-      'createdAt': now,
-      'updatedAt': now,
-      'seq': 0,
-      'lastEvent': null,
-    };
-    return _writeRoom(code, payload, replaceAll: true);
-  }
-
-  static Future<dynamic> joinRoom({
-    required String code,
-    required String guestName,
-  }) async {
-    final room = await fetchRoom(code);
-    if (room == null) return null;
-    final hostPlayer = (room['hostPlayer'] == 2) ? 2 : 1;
-    final ok = await _writeRoom(code, {
-      'guestJoined': true,
-      'guestName': guestName,
-      'status': 'playing',
-      'updatedAt': DateTime.now().millisecondsSinceEpoch,
-    });
-    if (!ok) return null;
-    return <String, dynamic>{
-      'guestPlayer': 3 - hostPlayer,
-      'hostName': (room['hostName'] ?? 'اللاعب الأول').toString(),
-    };
-  }
-
-  static Future<bool> publishEvent({
-    required String code,
-    required int nextSeq,
-    required Map<String, dynamic> eventPayload,
-  }) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    return _writeRoom(code, {
-      'seq': nextSeq,
-      'updatedAt': now,
-      'lastEvent': <String, dynamic>{
-        'seq': nextSeq,
-        'at': now,
-        'data': eventPayload,
-      },
-    });
-  }
-
-  static Future<void> leaveRoom(String code) => _writeRoom(code, {
-        'status': 'left',
-        'updatedAt': DateTime.now().millisecondsSinceEpoch,
-      });
-}
-
-class OnlineLobbySheet extends StatefulWidget {
-  final dynamic theme;
-  final void Function(
-    String roomCode,
-    int localPlayer,
-    String peerName,
-    int initialSeq,
-  ) onConnected;
-
-  const OnlineLobbySheet({
-    super.key,
-    required this.theme,
-    required this.onConnected,
+  const OnlinePresenceEntry({
+    required this.id,
+    required this.name,
+    required this.isOnline,
+    required this.lastSeenMs,
   });
 
-  @override
-  State<OnlineLobbySheet> createState() => _OnlineLobbySheetState();
+  factory OnlinePresenceEntry.fromJson(String id, Map<String, dynamic> data) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final rawSeen = (data['lastSeen'] as num?)?.toInt() ?? 0;
+    final rawOnline = data['online'] == true;
+    final activeRecently = (nowMs - rawSeen) <= 45000;
+    return OnlinePresenceEntry(
+      id: id,
+      name: (data['name'] as String?)?.trim().isNotEmpty == true
+          ? (data['name'] as String).trim()
+          : 'لاعب',
+      isOnline: rawOnline && activeRecently,
+      lastSeenMs: rawSeen,
+    );
+  }
 }
 
-class _OnlineLobbySheetState extends State<OnlineLobbySheet> {
-  final _nameCtrl = TextEditingController(text: 'لاعب');
-  final _codeCtrl = TextEditingController();
-  bool _creating = false;
-  bool _joining = false;
-  bool _waiting = false;
-  String? _createdCode;
-  int _hostPlayer = 1;
-  Timer? _pollTimer;
-  String _status =
-      'أنشئ غرفة جديدة وأرسل الرمز لصديقك، أو أدخل رمز الغرفة للانضمام.';
+class OnlineInviteEntry {
+  final String inviteId;
+  final String fromId;
+  final String fromName;
+  final String roomCode;
+  final String status;
 
-  Color get _accent =>
-      (widget.theme?.accent as Color?) ?? const Color(0xffe5a95c);
+  const OnlineInviteEntry({
+    required this.inviteId,
+    required this.fromId,
+    required this.fromName,
+    required this.roomCode,
+    required this.status,
+  });
+}
+
+class ThabetOnlineClient {
+  ThabetOnlineClient({String baseUrl = kThabetSingaporeDbUrl})
+      : baseUrl = baseUrl.endsWith('/')
+            ? baseUrl.substring(0, baseUrl.length - 1)
+            : baseUrl;
+
+  final String baseUrl;
+
+  Uri _nodeUri(String path) {
+    final cleanPath = path.startsWith('/') ? path.substring(1) : path;
+    return Uri.parse('$baseUrl/$cleanPath.json');
+  }
+
+  Future<bool> upsertPresence({
+    required String playerId,
+    required String playerName,
+    required bool isOnline,
+  }) async {
+    try {
+      final payload = jsonEncode({
+        'name': playerName.trim().isEmpty ? 'لاعب' : playerName.trim(),
+        'online': isOnline,
+        'lastSeen': DateTime.now().millisecondsSinceEpoch,
+      });
+      final res = await http.patch(_nodeUri('presence/$playerId'), body: payload);
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<OnlinePresenceEntry>> fetchAllPresence() async {
+    try {
+      final res = await http.get(_nodeUri('presence'));
+      if (res.statusCode < 200 || res.statusCode >= 300) return [];
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map) return [];
+      final list = <OnlinePresenceEntry>[];
+      decoded.forEach((key, value) {
+        if (value is Map) {
+          list.add(
+            OnlinePresenceEntry.fromJson(
+              key.toString(),
+              Map<String, dynamic>.from(value),
+            ),
+          );
+        }
+      });
+      list.sort((a, b) {
+        if (a.isOnline != b.isOnline) return a.isOnline ? -1 : 1;
+        return a.name.compareTo(b.name);
+      });
+      return list;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<Set<String>> fetchAddedIds(String myPlayerId) async {
+    try {
+      final res = await http.get(_nodeUri('friends/$myPlayerId'));
+      if (res.statusCode < 200 || res.statusCode >= 300) return {};
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map) return {};
+      return decoded.keys.map((e) => e.toString()).toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<bool> addPlayer({
+    required String myPlayerId,
+    required OnlinePresenceEntry target,
+  }) async {
+    try {
+      final payload = jsonEncode({
+        'name': target.name,
+        'addedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      final res = await http.put(
+        _nodeUri('friends/$myPlayerId/${target.id}'),
+        body: payload,
+      );
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String?> createRoomWithHost({
+    required String hostId,
+    required String hostName,
+    required String hostSide,
+  }) async {
+    final code = (100000 + Random().nextInt(900000)).toString();
+    try {
+      final payload = jsonEncode({
+        'code': code,
+        'hostId': hostId,
+        'hostName': hostName,
+        'hostSide': hostSide,
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+        'status': 'waiting',
+      });
+      final res = await http.put(_nodeUri('rooms/$code'), body: payload);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return code;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> sendPlayInvite({
+    required String fromId,
+    required String fromName,
+    required String toId,
+    required String roomCode,
+  }) async {
+    final inviteId = '${fromId}_${DateTime.now().millisecondsSinceEpoch}';
+    try {
+      final payload = jsonEncode({
+        'fromId': fromId,
+        'fromName': fromName,
+        'roomCode': roomCode,
+        'status': 'pending',
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      final res = await http.put(
+        _nodeUri('invites/$toId/$inviteId'),
+        body: payload,
+      );
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<OnlineInviteEntry>> fetchPendingInvites(String myPlayerId) async {
+    try {
+      final res = await http.get(_nodeUri('invites/$myPlayerId'));
+      if (res.statusCode < 200 || res.statusCode >= 300) return [];
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map) return [];
+      final invites = <OnlineInviteEntry>[];
+      decoded.forEach((key, value) {
+        if (value is Map) {
+          final map = Map<String, dynamic>.from(value);
+          if ((map['status']?.toString() ?? 'pending') == 'pending') {
+            invites.add(
+              OnlineInviteEntry(
+                inviteId: key.toString(),
+                fromId: map['fromId']?.toString() ?? '',
+                fromName: map['fromName']?.toString() ?? 'لاعب',
+                roomCode: map['roomCode']?.toString() ?? '',
+                status: map['status']?.toString() ?? 'pending',
+              ),
+            );
+          }
+        }
+      });
+      return invites;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> markInviteHandled(String myPlayerId, String inviteId) async {
+    try {
+      await http.patch(
+        _nodeUri('invites/$myPlayerId/$inviteId'),
+        body: jsonEncode({'status': 'handled'}),
+      );
+    } catch (_) {}
+  }
+}
+
+class BahmadOnlineLobbySheet extends StatefulWidget {
+  const BahmadOnlineLobbySheet({
+    super.key,
+    required this.onStartMatch,
+    this.initialName = 'لاعب',
+  });
+
+  final String initialName;
+  final void Function({
+    required String roomCode,
+    required String mySide,
+    required String opponentName,
+  }) onStartMatch;
+
+  @override
+  State<BahmadOnlineLobbySheet> createState() => _BahmadOnlineLobbySheetState();
+}
+
+class _BahmadOnlineLobbySheetState extends State<BahmadOnlineLobbySheet> {
+  final ThabetOnlineClient _client = ThabetOnlineClient();
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
+  late final String _myPlayerId;
+
+  Timer? _heartbeatTimer;
+  Timer? _pollTimer;
+  bool _loading = true;
+  String? _statusMessage;
+  String _searchQuery = '';
+  List<OnlinePresenceEntry> _players = [];
+  Set<String> _addedIds = {};
+  List<OnlineInviteEntry> _invites = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _myPlayerId = 'p_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(999)}';
+    _nameController.text = widget.initialName.trim().isEmpty ? 'لاعب' : widget.initialName.trim();
+    _searchController.addListener(() {
+      setState(() {
+        _searchQuery = _searchController.text.trim().toLowerCase();
+      });
+    });
+    _bootstrapPresenceAndPolling();
+  }
+
+  Future<void> _bootstrapPresenceAndPolling() async {
+    await _client.upsertPresence(
+      playerId: _myPlayerId,
+      playerName: _nameController.text,
+      isOnline: true,
+    );
+    await _refreshLobbyState();
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _client.upsertPresence(
+        playerId: _myPlayerId,
+        playerName: _nameController.text,
+        isOnline: true,
+      );
+    });
+    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      _refreshLobbyState();
+    });
+  }
+
+  Future<void> _refreshLobbyState() async {
+    final all = await _client.fetchAllPresence();
+    final added = await _client.fetchAddedIds(_myPlayerId);
+    final invites = await _client.fetchPendingInvites(_myPlayerId);
+    if (!mounted) return;
+    setState(() {
+      _players = all.where((p) => p.id != _myPlayerId).toList();
+      _addedIds = added;
+      _invites = invites;
+      _loading = false;
+    });
+  }
+
+  Future<void> _onAddPlayer(OnlinePresenceEntry entry) async {
+    final ok = await _client.addPlayer(myPlayerId: _myPlayerId, target: entry);
+    if (!mounted) return;
+    setState(() {
+      if (ok) {
+        _addedIds.add(entry.id);
+        _statusMessage = 'تمت إضافة ${entry.name} إلى قائمتك.';
+      } else {
+        _statusMessage = 'تعذر إضافة ${entry.name}. تحقق من الاتصال بقاعدة سنغافورة.';
+      }
+    });
+  }
+
+  Future<void> _onInviteAndPlay(OnlinePresenceEntry entry) async {
+    await _client.addPlayer(myPlayerId: _myPlayerId, target: entry);
+    final roomCode = await _client.createRoomWithHost(
+      hostId: _myPlayerId,
+      hostName: _nameController.text,
+      hostSide: 'white',
+    );
+    if (roomCode == null) {
+      if (!mounted) return;
+      setState(() {
+        _statusMessage = 'تعذر إنشاء الغرفة. تحقق من الاتصال وإعدادات قاعدة البيانات.';
+      });
+      return;
+    }
+    final sent = await _client.sendPlayInvite(
+      fromId: _myPlayerId,
+      fromName: _nameController.text,
+      toId: entry.id,
+      roomCode: roomCode,
+    );
+    if (!mounted) return;
+    if (!sent) {
+      setState(() {
+        _statusMessage = 'تم إنشاء الغرفة $roomCode ولكن تعذر إرسال الدعوة لـ ${entry.name}.';
+      });
+      return;
+    }
+    Navigator.of(context).pop();
+    widget.onStartMatch(
+      roomCode: roomCode,
+      mySide: 'white',
+      opponentName: entry.name,
+    );
+  }
+
+  Future<void> _acceptInvite(OnlineInviteEntry invite) async {
+    await _client.markInviteHandled(_myPlayerId, invite.inviteId);
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    widget.onStartMatch(
+      roomCode: invite.roomCode,
+      mySide: 'black',
+      opponentName: invite.fromName,
+    );
+  }
 
   @override
   void dispose() {
+    _heartbeatTimer?.cancel();
     _pollTimer?.cancel();
-    if (_waiting && _createdCode != null) {
-      unawaited(OnlineRoomService.leaveRoom(_createdCode!));
-    }
-    _nameCtrl.dispose();
-    _codeCtrl.dispose();
+    _client.upsertPresence(
+      playerId: _myPlayerId,
+      playerName: _nameController.text,
+      isOnline: false,
+    );
+    _nameController.dispose();
+    _searchController.dispose();
     super.dispose();
-  }
-
-  String _nameOr(String fallback) {
-    final t = _nameCtrl.text.trim();
-    return t.isEmpty ? fallback : t;
-  }
-
-  Future<void> _createRoom(int side) async {
-    if (_creating || _joining || !mounted) return;
-    if (!OnlineRoomService.isConfigured) {
-      setState(() {
-        _status =
-            'يرجى ضبط رابط قاعدة بيانات Firebase عبر THABET_RTDB_URL لتفعيل الأونلاين.';
-      });
-      return;
-    }
-
-    final code = OnlineRoomService.generateRoomCode();
-    setState(() {
-      _creating = true;
-      _hostPlayer = side;
-      _createdCode = code;
-      _status = 'جارٍ إنشاء الغرفة $code...';
-    });
-
-    final ok = await OnlineRoomService.createRoom(
-      code: code,
-      hostPlayer: side,
-      hostName: _nameOr('اللاعب المضيف'),
-    );
-    if (!mounted) return;
-    if (!ok) {
-      setState(() {
-        _creating = false;
-        _createdCode = null;
-        _status = 'تعذر إنشاء الغرفة. تحقق من الاتصال وإعدادات قاعدة البيانات.';
-      });
-      return;
-    }
-
-    setState(() {
-      _creating = false;
-      _waiting = true;
-      _status = 'تم إنشاء الغرفة ($code). أرسل الرمز لصديقك؛ جارٍ الانتظار...';
-    });
-
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-      if (!mounted || !_waiting || _createdCode == null) return;
-      final room = await OnlineRoomService.fetchRoom(_createdCode!);
-      if (!mounted || room == null || room['guestJoined'] != true) return;
-      _pollTimer?.cancel();
-      _waiting = false;
-      final peer = (room['guestName'] ?? 'صديقك').toString().trim();
-      final seq = (room['seq'] is int) ? room['seq'] as int : 0;
-      widget.onConnected(
-        _createdCode!,
-        _hostPlayer,
-        peer.isEmpty ? 'صديقك' : peer,
-        seq,
-      );
-    });
-  }
-
-  Future<void> _cancelRoom() async {
-    _pollTimer?.cancel();
-    final code = _createdCode;
-    setState(() {
-      _waiting = false;
-      _createdCode = null;
-      _status = 'تم إلغاء الغرفة.';
-    });
-    if (code != null) await OnlineRoomService.leaveRoom(code);
-  }
-
-  Future<void> _joinRoom() async {
-    if (_creating || _joining || !mounted) return;
-    if (!OnlineRoomService.isConfigured) {
-      setState(() {
-        _status =
-            'يرجى ضبط رابط قاعدة بيانات Firebase عبر THABET_RTDB_URL لتفعيل الأونلاين.';
-      });
-      return;
-    }
-
-    final code = _codeCtrl.text.trim().toUpperCase();
-    if (code.length < 4) {
-      setState(() => _status = 'أدخل رمز الغرفة الصحيح أولاً.');
-      return;
-    }
-
-    setState(() {
-      _joining = true;
-      _status = 'جارٍ الانضمام إلى الغرفة $code...';
-    });
-
-    final info = await OnlineRoomService.joinRoom(
-      code: code,
-      guestName: _nameOr('اللاعب الضيف'),
-    );
-    if (!mounted) return;
-    if (info == null) {
-      setState(() {
-        _joining = false;
-        _status = 'لم يتم العثور على الغرفة أو تعذر الاتصال بها.';
-      });
-      return;
-    }
-
-    setState(() => _joining = false);
-    widget.onConnected(
-      code,
-      (info['guestPlayer'] as int?) ?? 2,
-      (info['hostName'] as String?) ?? 'صديقك',
-      0,
-    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
+    final filtered = _searchQuery.isEmpty
+        ? _players
+        : _players.where((p) => p.name.toLowerCase().contains(_searchQuery)).toList();
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          20 + MediaQuery.of(context).viewInsets.bottom,
+        padding: EdgeInsets.only(
+          left: 16,
+          right: 16,
+          top: 16,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
         ),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'اللعب أونلاين مع صديق',
-                style: TextStyle(
-                  fontSize: 21,
-                  fontWeight: FontWeight.bold,
-                  color: _accent,
-                ),
+              const Text(
+                'اللعب أونلاين — بحث ومتصلون',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
-              const SizedBox(height: 8),
-              Text(
-                _status,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
               TextField(
-                controller: _nameCtrl,
-                style: const TextStyle(color: Colors.white),
-                decoration: InputDecoration(
-                  labelText: 'اسمك في الغرفة',
-                  labelStyle: const TextStyle(color: Colors.white70),
-                  filled: true,
-                  fillColor: Colors.white.withOpacity(.06),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                controller: _nameController,
+                decoration: const InputDecoration(
+                  labelText: 'اسمك الظاهر للمتصلين',
+                  border: OutlineInputBorder(),
+                ),
+                onSubmitted: (val) => _client.upsertPresence(
+                  playerId: _myPlayerId,
+                  playerName: val,
+                  isOnline: true,
                 ),
               ),
-              const SizedBox(height: 14),
-              if (_waiting && _createdCode != null)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(.05),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: _accent.withOpacity(.5)),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _searchController,
+                decoration: const InputDecoration(
+                  labelText: 'ابحث عن اسم لاعب...',
+                  prefixIcon: Icon(Icons.search),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (_invites.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                ..._invites.map(
+                  (inv) => Card(
+                    color: Colors.amber.shade50,
+                    child: ListTile(
+                      title: Text('دعوة لعب من ${inv.fromName}'),
+                      subtitle: Text('غرفة رقم: ${inv.roomCode}'),
+                      trailing: ElevatedButton(
+                        onPressed: () => _acceptInvite(inv),
+                        child: const Text('قبول واللعب'),
+                      ),
+                    ),
                   ),
-                  child: Column(
-                    children: [
-                      const Text(
-                        'رمز الغرفة للمشاركة:',
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
-                      const SizedBox(height: 4),
-                      SelectableText(
-                        _createdCode!,
-                        style: TextStyle(
-                          color: _accent,
-                          fontSize: 26,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 4,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      CircularProgressIndicator(color: _accent),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        onPressed: _cancelRoom,
-                        icon: const Icon(Icons.close, color: Colors.white70),
-                        label: const Text(
-                          'إلغاء الغرفة',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                      ),
-                    ],
+                ),
+              ],
+              if (_statusMessage != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _statusMessage!,
+                  style: const TextStyle(color: Colors.teal, fontWeight: FontWeight.w600),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (_loading)
+                const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))
+              else if (filtered.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 18),
+                  child: Text(
+                    'لا يوجد لاعبون مطابقون للبحث حالياً.',
+                    textAlign: TextAlign.center,
                   ),
                 )
-              else ...[
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(.05),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.white12),
-                  ),
-                  child: Column(
-                    children: [
-                      const Text(
-                        'إنشاء غرفة جديدة',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
+              else
+                ...filtered.map((entry) {
+                  final isAdded = _addedIds.contains(entry.id);
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: Icon(
+                        Icons.circle,
+                        size: 13,
+                        color: entry.isOnline ? Colors.green : Colors.grey,
                       ),
-                      const SizedBox(height: 8),
-                      Row(
+                      title: Text(entry.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text(entry.isOnline ? 'متصل الآن' : 'غير متصل'),
+                      trailing: Wrap(
+                        spacing: 6,
                         children: [
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: (_creating || _joining)
-                                  ? null
-                                  : () => _createRoom(1),
-                              icon: const Icon(Icons.add_circle_outline),
-                              label: const Text('غرفة (أبيض)'),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: _accent,
-                                foregroundColor: Colors.black87,
-                              ),
-                            ),
+                          OutlinedButton(
+                            onPressed: isAdded ? null : () => _onAddPlayer(entry),
+                            child: Text(isAdded ? 'تمت الإضافة' : 'إضافة'),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: (_creating || _joining)
-                                  ? null
-                                  : () => _createRoom(2),
-                              icon: const Icon(
-                                Icons.add_circle_outline,
-                                color: Colors.white,
-                              ),
-                              label: const Text(
-                                'غرفة (أسود)',
-                                style: TextStyle(color: Colors.white),
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                side: const BorderSide(color: Colors.white38),
-                              ),
-                            ),
+                          ElevatedButton(
+                            onPressed: () => _onInviteAndPlay(entry),
+                            child: const Text('لعب'),
                           ),
                         ],
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _codeCtrl,
-                        textCapitalization: TextCapitalization.characters,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 2,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: 'رمز الغرفة (مثال: A7K9P2)',
-                          hintStyle: const TextStyle(
-                            color: Colors.white38,
-                            fontSize: 12,
-                            letterSpacing: 0,
-                          ),
-                          filled: true,
-                          fillColor: Colors.white.withOpacity(.06),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
                     ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      onPressed: (_creating || _joining) ? null : _joinRoom,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _accent,
-                        foregroundColor: Colors.black87,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 15,
-                        ),
-                      ),
-                      child: const Text('انضمام'),
-                    ),
-                  ],
-                ),
-              ],
+                  );
+                }),
             ],
           ),
         ),

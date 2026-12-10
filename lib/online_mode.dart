@@ -27,7 +27,7 @@ class OnlineRoomService {
   static Uri _roomUri(String code) =>
       Uri.parse('$baseUrl/thabet_rooms/${code.trim().toUpperCase()}.json');
 
-  static Future<Map<String, dynamic>?> fetchRoom(String code) async {
+  static Future?> fetchRoom(String code) async {
     if (!isConfigured) return null;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
     try {
@@ -96,7 +96,7 @@ class OnlineRoomService {
     return _writeRoom(code, payload, replaceAll: true);
   }
 
-  static Future<Map<String, dynamic>?> joinRoom({
+  static Future?> joinRoom({
     required String code,
     required String guestName,
   }) async {

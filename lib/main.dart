@@ -2196,12 +2196,59 @@ class _GamePageState extends State<GamePage>
     return count;
   }
 
+  /// الخطة ج («الربعة»):
+  /// يبحث عن محور/قطعة مركزية يحيط بها 4 أحجار من نفس اللاعب [p]
+  /// (خصوصاً الأسود p == 2 كما في الصورة المرجعية)، وتكون نقطة المركز إما حجر خصم
+  /// يمكن أكله لتبقى تهديدات الثبّت قائمة، أو نقطة فارغة متاحة للحركة/الدوّار.
+  double _evaluateRobaFormation(int p) {
+    double score = 0.0;
+    for (int center = 0; center < 24; center++) {
+      final neighbors = near[center];
+      if (neighbors.length < 4) continue;
+
+      int ownAdj = 0;
+      int emptyAdj = 0;
+      int ownMillAdj = 0;
+
+      for (final n in neighbors) {
+        if (board[n] == p) {
+          ownAdj++;
+          if (hasMill(n, p)) ownMillAdj++;
+        } else if (board[n] == 0) {
+          emptyAdj++;
+        }
+      }
+
+      if (ownAdj >= 3) {
+        score += ownAdj * 24.0;
+        if (ownAdj >= 4) {
+          score += 58.0; // تشكيل ربعة مكتمل حول المحور
+          if (board[center] == 3 - p) {
+            // وجود قطعة للخصم في المنتصف يجعل أكلها يحافظ على التهديد
+            score += 46.0;
+          } else if (board[center] == 0) {
+            // فراغ المنتصف يتيح المناورة والتحول إلى دوّار
+            score += 38.0;
+          }
+          if (emptyAdj >= 1 || ownMillAdj >= 1) {
+            score += 30.0; // قابلية التحول إلى دوّار عند توفر المساحة
+          }
+        }
+      }
+    }
+    return score;
+  }
+
+  /// تقييم «الدوّار» كأخطر استراتيجية حاسمة مع إمكانية التعويض:
+  /// يعطي نقاطاً عالية للتشكيلات التي تستطيع إغلاق ثبّت ثم فتحه وإعادة إغلاقه
+  /// أو تعويض القطعة المأكولة من خط موازٍ/مجاور دون انقطاع التهديد.
   double _evaluateRotatorAndForkPotential(
     int p, {
     required bool includePlacementPrep,
   }) {
     double score = 0.0;
     int reachableMillTargets = 0;
+    int replaceableStones = 0;
 
     for (int from = 0; from < 24; from++) {
       if (board[from] != p) continue;
@@ -2218,7 +2265,7 @@ class _GamePageState extends State<GamePage>
         if (makesNow) {
           millReadyNeighbors++;
           reachableMillTargets++;
-          score += 38.0;
+          score += 46.0; // أولوية قصوى للدوار والخطط المؤدية إليه
 
           for (final n2 in near[n]) {
             if (board[n2] == 0 && n2 != from) {
@@ -2230,7 +2277,7 @@ class _GamePageState extends State<GamePage>
                   board[n2] = 0;
                   board[backTarget] = p;
                   if (hasMill(backTarget, p)) {
-                    score += 62.0;
+                    score += 78.0; // حركة دوارة متكررة يصعب كسرها
                   }
                   board[backTarget] = 0;
                 }
@@ -2242,13 +2289,31 @@ class _GamePageState extends State<GamePage>
       }
 
       if (millReadyNeighbors >= 1) {
-        score += 20.0 * millReadyNeighbors;
+        score += 24.0 * millReadyNeighbors;
+      }
+
+      // فحص إمكانية تعويض القطعة إذا أكلها الخصم عبر نقطة مجاورة أو خط بديل
+      for (final adj in near[from]) {
+        if (board[adj] == 0) {
+          for (final m in mills) {
+            if (m.contains(from) && m.contains(adj)) {
+              replaceableStones++;
+              score += 14.0;
+            }
+          }
+        }
       }
     }
 
     if (reachableMillTargets >= 2) {
-      score += 44.0 * (reachableMillTargets - 1);
+      score += 56.0 * (reachableMillTargets - 1);
     }
+    if (replaceableStones >= 2) {
+      score += 22.0;
+    }
+
+    // دمج تقييم «الربعة» (الخطة ج) كتمهيد ورافعة للدوار واستمرار التهديد
+    score += _evaluateRobaFormation(p);
 
     if (includePlacementPrep) {
       int openMillLines = 0;
@@ -2266,17 +2331,17 @@ class _GamePageState extends State<GamePage>
         }
         if (own == 2 && empty == 1 && emptyIdx != -1) {
           openMillLines++;
-          score += 24.0;
+          score += 28.0;
           for (final adj in near[emptyIdx]) {
             if (board[adj] == 0) {
-              score += 12.0;
+              score += 14.0;
               for (final m2 in mills) {
                 if (!m2.contains(emptyIdx) && m2.contains(adj)) {
                   int own2 = 0;
                   for (final k in m2) {
                     if (board[k] == p) own2++;
                   }
-                  if (own2 >= 1) score += 16.0;
+                  if (own2 >= 1) score += 18.0;
                 }
               }
             }
@@ -2284,7 +2349,7 @@ class _GamePageState extends State<GamePage>
         }
       }
       if (openMillLines >= 2) {
-        score += 32.0;
+        score += 38.0;
       }
     }
 
@@ -2308,10 +2373,10 @@ class _GamePageState extends State<GamePage>
         oppMobility += freeAdj;
         if (freeAdj == 0) {
           trappedStones++;
-          score += 44.0;
+          score += 48.0;
         } else if (freeAdj == 1) {
           lowMobilityStones++;
-          score += 19.0;
+          score += 22.0;
         } else {
           score -= freeAdj * 4.5;
         }
@@ -2323,39 +2388,52 @@ class _GamePageState extends State<GamePage>
           if (board[n] == aiPlayer) touchesAi++;
         }
         if (touchesOpp > 0 && touchesAi > 0) {
-          score += touchesOpp * 9.5;
+          score += touchesOpp * 10.5;
         }
       }
     }
 
-    score += trappedStones * 26.0;
-    score += lowMobilityStones * 8.5;
-    score -= oppMobility * 3.2;
+    score += trappedStones * 28.0;
+    score += lowMobilityStones * 9.5;
+    score -= oppMobility * 3.5;
     return score;
   }
 
+  /// الخطة ب (مرحلة الرص):
+  /// تجنب الوقوع في «طُعم» الخصم وتوجيه اللعب لدفع الخصم لحصر خطته بنفسه،
+  /// مع دعم بناء الربعة والتهيئة للدوار.
   double _evaluatePositionForPlacement(int candidateIndex) {
     double score = 0.0;
 
     if (hasMill(candidateIndex, 2)) {
-      score += 52.0;
+      score += 56.0;
     }
 
     board[candidateIndex] = 1;
     final oppMillHere = hasMill(candidateIndex, 1);
     board[candidateIndex] = 2;
     if (oppMillHere) {
-      score += 62.0;
+      score += 68.0;
     }
 
-    score += _countAlmostMillsFor(2) * 15.0;
-    score -= _countAlmostMillsFor(1) * 18.0;
+    // تجنب «طُعم» الخصم: إذا كان وضع الحجر هنا يفتح للخصم ثبّتاً أو دوّاراً مباشراً في دوره القادم
+    int baitRisk = 0;
+    for (int oi = 0; oi < 24; oi++) {
+      if (board[oi] != 0) continue;
+      board[oi] = 1;
+      if (hasMill(oi, 1)) baitRisk++;
+      board[oi] = 0;
+    }
+    score -= baitRisk * 26.0;
+
+    score += _countAlmostMillsFor(2) * 16.0;
+    score -= _countAlmostMillsFor(1) * 19.0;
 
     score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true);
     score -=
-        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 0.8;
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 0.9;
 
-    score += _evaluateEncirclement(2) * 0.9;
+    score += _evaluateEncirclement(2) * 1.0;
 
     int freeNeighbors = 0;
     for (final n in near[candidateIndex]) {
@@ -2366,14 +2444,37 @@ class _GamePageState extends State<GamePage>
     return score;
   }
 
+  /// الخطة أ (الحصار ↔ الرد بالدوار/الثبّت عند التهديد ↔ العودة للحصار):
+  /// يفضّل الحصار عند السيطرة وغياب الخطر المباشر، ويشغّل الدوار/الثبّت بقوة
+  /// عندما يشكل الخصم تهديداً أو يقترب من تكوين ثبّت، ثم يعود للحصار.
   double _evaluatePositionForMove(int from, int to) {
     double score = 0.0;
 
+    final oppAlmostMills = _countAlmostMillsFor(1);
+    final oppMoves = _totalAvailableMovesFor(1);
+    final bool oppThreateningMill = oppAlmostMills > 0;
+    final bool oppUnderTrap = oppMoves <= 3;
+
     if (hasMill(to, 2)) {
-      score += 125.0;
+      score += oppThreateningMill ? 155.0 : 120.0;
     }
 
-    final oppMoves = _totalAvailableMovesFor(1);
+    if (oppUnderTrap && !oppThreateningMill) {
+      // الخصم محاصر ولا يشكل خطراً مباشراً: تعزيز الحصار والتحكم والعودة له
+      score += _evaluateEncirclement(2) * 1.65;
+      score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) *
+          0.95;
+    } else if (oppThreateningMill) {
+      // الخصم يقترب من ثبّت أو يشكل تهديداً: تفعيل الدوار والثبّت لردعه
+      score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) *
+          1.55;
+      score += _evaluateEncirclement(2) * 1.1;
+    } else {
+      score += _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) *
+          1.25;
+      score += _evaluateEncirclement(2) * 1.3;
+    }
+
     if (oppMoves == 0) {
       score += 500.0;
     } else if (oppMoves <= 2) {
@@ -2387,12 +2488,8 @@ class _GamePageState extends State<GamePage>
       score += 35.0;
     }
 
-    score +=
-        _evaluateRotatorAndForkPotential(2, includePlacementPrep: true) * 1.25;
     score -=
-        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 0.95;
-
-    score += _evaluateEncirclement(2) * 1.3;
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true) * 1.05;
 
     int oppImmediateMillThreats = 0;
     for (int oi = 0; oi < 24; oi++) {
@@ -2406,9 +2503,9 @@ class _GamePageState extends State<GamePage>
         board[on] = 0;
       }
     }
-    score -= oppImmediateMillThreats * 70.0;
+    score -= oppImmediateMillThreats * 78.0;
 
-    score += _countCompletedMillsFor(2) * 20.0;
+    score += _countCompletedMillsFor(2) * 22.0;
 
     return score;
   }
@@ -2627,6 +2724,10 @@ class _GamePageState extends State<GamePage>
     _scheduleComputer();
   }
 
+  /// الخطة ب (الإزالة الذكية):
+  /// لا يأكل الكمبيوتر قطعة «ميتة» أو تفتح للخصم ثبّتاً/دوّاراً،
+  /// ولا يترك باقي قطع الخصم محاصرة بحيث تتحرك بقطعة واحدة ذهاباً وإياباً
+  /// إلا عندما يكون الفوز محققاً، بل يحمي خطته ويبقي خطة بديلة ويخدم «الربعة» والدوار.
   double _scoreRemovalTarget(int idx, {required bool isEarlyGame}) {
     double rScore = 0.0;
 
@@ -2646,7 +2747,7 @@ class _GamePageState extends State<GamePage>
         if (board[k] == 0) empty++;
       }
       if (own == 2 && empty == 1) {
-        rScore += 48.0;
+        rScore += 52.0;
       } else if (own >= 1) {
         rScore += 10.0 * own;
       }
@@ -2660,19 +2761,44 @@ class _GamePageState extends State<GamePage>
         board[on] = 1;
         if (hasMill(on, 1)) {
           wouldBecomeOpponentMill = true;
-          rScore += 54.0;
+          rScore += 56.0;
         }
         board[oi] = 1;
         board[on] = 0;
       }
     }
     if (wouldBecomeOpponentMill) {
-      rScore += 20.0;
+      rScore += 22.0;
     }
 
     board[idx] = 0;
     int aiImmediateMillMovesAfter = 0;
     int aiOpenLinesAfter = 0;
+
+    // إذا كان إزالة هذا الحجر يفتح للخصم خط ثبّت أو دوّار خطير فنتجنبها
+    final oppThreatAfter =
+        _evaluateRotatorAndForkPotential(1, includePlacementPrep: true);
+    rScore -= oppThreatAfter * 0.45;
+
+    // إذا كان إزالة هذا الحجر يجعل أحجار الخصم محاصرة في حركة واحدة ذهاباً وإياباً فقط
+    int oppMobileStonesAfter = 0;
+    int oppTotalMovesAfter = 0;
+    for (int oi = 0; oi < 24; oi++) {
+      if (board[oi] == 1) {
+        int freeN = 0;
+        for (final n in near[oi]) {
+          if (board[n] == 0) freeN++;
+        }
+        if (freeN > 0) oppMobileStonesAfter++;
+        oppTotalMovesAfter += freeN;
+      }
+    }
+    if (oppTotalMovesAfter > 0 && oppMobileStonesAfter == 1 && oppTotalMovesAfter <= 2) {
+      rScore -= 38.0; // تجنب حصر الخصم في قطعة واحدة ذهاباً وإياباً دون إنهاء حاسم
+    }
+
+    // مكافأة إزالة حجر يقع في مركز «الربعة» ليحافظ الأسود على تهديد الثبّت والدوار
+    rScore += _evaluateRobaFormation(2) * 0.65;
 
     for (final m in mills) {
       int aiCount = 0;
@@ -2685,7 +2811,7 @@ class _GamePageState extends State<GamePage>
       }
       if (aiCount == 2 && emptyCount == 1 && oppCount == 0) {
         aiOpenLinesAfter++;
-        rScore += isEarlyGame ? 65.0 : 42.0;
+        rScore += isEarlyGame ? 68.0 : 44.0;
       }
     }
 
@@ -2697,7 +2823,7 @@ class _GamePageState extends State<GamePage>
         board[to] = 2;
         if (hasMill(to, 2)) {
           aiImmediateMillMovesAfter++;
-          rScore += isEarlyGame ? 75.0 : 52.0;
+          rScore += isEarlyGame ? 82.0 : 58.0;
         }
         board[from] = 2;
         board[to] = 0;
@@ -2705,7 +2831,7 @@ class _GamePageState extends State<GamePage>
     }
 
     if (isEarlyGame && (aiImmediateMillMovesAfter > 0 || aiOpenLinesAfter > 0)) {
-      rScore += 38.0;
+      rScore += 42.0;
     }
 
     board[idx] = 1;

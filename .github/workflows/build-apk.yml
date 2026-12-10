@@ -1,4 +1,4 @@
-Name: Build BAHMAD THABET APK
+name: Build BAHMAD THABET APK
 
 on:
   workflow_dispatch:
